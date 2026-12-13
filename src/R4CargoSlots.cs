@@ -45,6 +45,8 @@ public sealed partial class Mod
             var position=owner.position+owner.rotation*state.Offset;
             var rotation=owner.rotation*state.Rotation;
             t.SetPositionAndRotation(position,rotation);
+            if(gear.m_CookingPotItem?.m_GearItemBeingCooked is {} food && food!=null && !food.transform.IsChildOf(t))
+                food.transform.SetPositionAndRotation(position,rotation);
             // Keep a stable local pose rather than integrating frame-by-frame rounding across a region.
             state.LastPosition=t.position;state.LastRotation=t.rotation;
         }

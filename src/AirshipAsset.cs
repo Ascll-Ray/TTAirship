@@ -81,6 +81,8 @@ internal sealed partial class AirshipAsset : IDisposable
     internal readonly AirshipSound Sound=new();
     R4TailWind? tailWind;
     readonly R4Presentation wakeCreation=new("尾翼风迹初始化");
+    R4ChimneySteam? chimneySteam;
+    readonly R4Presentation chimneyCreation=new("烟囱蒸汽初始化");
     internal R4TailWind? TailWind
     {
         get
@@ -89,6 +91,16 @@ internal sealed partial class AirshipAsset : IDisposable
                 try{tailWind=new R4TailWind(this);}
                 catch(Exception error){wakeCreation.Failed(error);}
             return tailWind;
+        }
+    }
+    internal R4ChimneySteam? ChimneySteam
+    {
+        get
+        {
+            if(chimneySteam==null && chimneyCreation.Ready)
+                try{chimneySteam=new R4ChimneySteam(Root.transform,Own);}
+                catch(Exception error){chimneyCreation.Failed(error);}
+            return chimneySteam;
         }
     }
     internal readonly AssetData Data;
@@ -163,7 +175,7 @@ internal sealed partial class AirshipAsset : IDisposable
         return position;
     }
     internal float GetRigValue(string input) => rig.Value(input);
-    internal const int ObstacleMask = ~(1 << 2);
+    internal const int ObstacleMask = R4FlightLayers.ObstacleMask;
     internal bool Owns(Collider collider) => collisionIds.Contains(collider.GetInstanceID());
     internal BoxData[] SpawnBounds => flight.SpawnBounds;
     internal Bounds FlightBounds => flight.Bounds;
@@ -520,6 +532,8 @@ internal sealed partial class AirshipAsset : IDisposable
         Sound.Dispose();
         try{tailWind?.Dispose();}catch(Exception error){wakeCreation.Failed(error);}
         tailWind=null;
+        try{chimneySteam?.Dispose();}catch(Exception error){chimneyCreation.Failed(error);}
+        chimneySteam=null;
         try{Navigation?.ReleaseLiveChart();}catch(Exception error){MelonLoader.MelonLogger.Warning("清理飞艇航图时发生错误。\n"+error);}
         Fixtures?.ReleaseWindowGlow();
         if(Root!=null) UObject.Destroy(Root);

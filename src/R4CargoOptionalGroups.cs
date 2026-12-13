@@ -20,6 +20,11 @@ public sealed partial class Mod
     }
     static readonly Dictionary<int,OptionalCargo> optionalCargo=new();
     static Func<List<GameObject>>? optionalMembers;
+    static Func<Transform,List<Transform>>? getOptionalAllPieces;
+    static Func<List<Transform>,float,bool,string?>? checkOptionalDockingBlocked;
+    static Func<Il2Cpp.PlayerManager,Transform,string?>? checkOptionalFurnitureBlocked;
+    static Func<bool>? getOptionalDockingOn,getOptionalDockingOnPlacePoint,getOptionalDockingNoRoom;
+    static Action<bool>? setOptionalDockingNoRoom;
     static FieldInfo? groupLeader,riderOwner,riderList,riderTransform;
     static Action? clearOptionalContact;
     static Action<Transform>? followOptionalGroup,followOptionalRiders;
@@ -70,6 +75,24 @@ public sealed partial class Mod
             try{
                 followOptionalRiders=AccessTools.Method(riders,"Follow",new[]{typeof(Transform)})?.CreateDelegate<Action<Transform>>();
             }catch{followOptionalRiders=null;}
+            try{
+                if(assembly.GetType("PerfectPlacement.Docking",false) is {} dockingType){
+                    getOptionalDockingOn=AccessTools.PropertyGetter(dockingType,"On")?.CreateDelegate<Func<bool>>();
+                    getOptionalDockingOnPlacePoint=AccessTools.PropertyGetter(dockingType,"OnPlacePoint")?.CreateDelegate<Func<bool>>();
+                    getOptionalDockingNoRoom=AccessTools.PropertyGetter(dockingType,"NoRoom")?.CreateDelegate<Func<bool>>();
+                    setOptionalDockingNoRoom=AccessTools.PropertySetter(dockingType,"NoRoom")?.CreateDelegate<Action<bool>>();
+                    getOptionalAllPieces=AccessTools.Method(group,"AllPieces",new[]{typeof(Transform)})?.CreateDelegate<Func<Transform,List<Transform>>>();
+                    checkOptionalDockingBlocked=AccessTools.Method(dockingType,"Blocked",new[]{typeof(List<Transform>),typeof(float),typeof(bool)})
+                        ?.CreateDelegate<Func<List<Transform>,float,bool,string?>>();
+                    checkOptionalFurnitureBlocked=assembly.GetType("PerfectPlacement.FurnitureRoom",false) is {} furnitureRoomType
+                        ? AccessTools.Method(furnitureRoomType,"Blocked",new[]{typeof(Il2Cpp.PlayerManager),typeof(Transform)})
+                            ?.CreateDelegate<Func<Il2Cpp.PlayerManager,Transform,string?>>()
+                        : null;
+                }
+            }catch{
+                getOptionalDockingOn=getOptionalDockingOnPlacePoint=getOptionalDockingNoRoom=null;
+                setOptionalDockingNoRoom=null;getOptionalAllPieces=null;checkOptionalDockingBlocked=null;checkOptionalFurnitureBlocked=null;
+            }
         }catch(Exception e){
             // Other airship hooks share this owner. Remove only this adapter.
             foreach(var (target,patch) in applied){
@@ -77,8 +100,44 @@ public sealed partial class Mod
             }
             optionalMembers=null;groupLeader=null;riderOwner=null;riderList=null;riderTransform=null;
             clearOptionalContact=null;followOptionalGroup=null;followOptionalRiders=null;
+            getOptionalDockingOn=getOptionalDockingOnPlacePoint=getOptionalDockingNoRoom=null;
+            setOptionalDockingNoRoom=null;getOptionalAllPieces=null;checkOptionalDockingBlocked=null;checkOptionalFurnitureBlocked=null;
             MelonLogger.Warning("飞艇未接入当前 PerfectPlacement 组合接口："+e.Message);
         }
+    }
+
+    static bool OptionalDockingControlsValidity
+    {
+        get{
+            if(getOptionalDockingOn==null)return false;
+            try{return getOptionalDockingOn() && (getOptionalDockingOnPlacePoint==null || !getOptionalDockingOnPlacePoint());}
+            catch{getOptionalDockingOn=null;return false;}
+        }
+    }
+    static bool OptionalDockingNoRoom
+    {
+        get{
+            if(getOptionalDockingNoRoom==null)return false;
+            try{return getOptionalDockingNoRoom();}
+            catch{getOptionalDockingNoRoom=null;return false;}
+        }
+    }
+    static void SetOptionalDockingNoRoom(bool value)
+    {
+        if(setOptionalDockingNoRoom==null)return;
+        try{setOptionalDockingNoRoom(value);}
+        catch{setOptionalDockingNoRoom=null;}
+    }
+    static string? OptionalPlacementBlockedReason(Il2Cpp.PlayerManager pm,Transform primary,bool isDecoration)
+    {
+        if(isDecoration){
+            if(checkOptionalFurnitureBlocked==null)return null;
+            try{return checkOptionalFurnitureBlocked(pm,primary);}
+            catch{checkOptionalFurnitureBlocked=null;return null;}
+        }
+        if(getOptionalAllPieces==null || checkOptionalDockingBlocked==null)return null;
+        try{return checkOptionalDockingBlocked(getOptionalAllPieces(primary),.005f,true);}
+        catch{getOptionalAllPieces=null;checkOptionalDockingBlocked=null;return null;}
     }
 
     static void ClearOptionalPlacementContact()

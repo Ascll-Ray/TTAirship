@@ -14,6 +14,7 @@ public sealed partial class Mod
     static R4CabinSnow? cabinSnow;
     static R4CabinFog? cabinFog;
     static R4TailWind? tailWind;
+    static R4ChimneySteam? chimneySteam;
     static bool bedroomOpen,bathroomOpen,ladderDown;
     static bool cockpitLight,hallLight,bedroomLight,bathroomLight,corridorLight,searchlights;
     static R4InteriorDoor? bedroomDoor,bathroomDoor;
@@ -63,6 +64,8 @@ public sealed partial class Mod
         cabinEnvironment=new R4CabinEnvironment(ship.Root.transform,plant);
         try{cabinSnow=new R4CabinSnow(ship.Root.transform);}catch(Exception error){snowDisplay.Failed(error);}
         tailWind=ship.TailWind;
+        chimneySteam=ship.ChimneySteam;
+        nextWindSample=0;sampledWind=Vector3.zero;
         audio=ship.Sound;
         boiler=new BoilerStation(ship.Root.transform,new Vector3(0,.58f,13.10f),plant,Grounded,audio.Pour,audio.PourOnce);
         double burnAtDeparture=boiler.RestoreFire(saved.Fire,saved.FuelBanked,saved.RawFuelMinutesAtSave,
@@ -100,6 +103,8 @@ public sealed partial class Mod
         try{cabinFog?.Dispose();}catch(Exception error){fogDisplay.Failed(error);}
         cabinFog=null;
         tailWind=null;
+        chimneySteam?.Clear();chimneySteam=null;
+        nextWindSample=0;sampledWind=Vector3.zero;
         boiler?.Dispose();boiler=null;
         audio=null;
     }
@@ -291,7 +296,8 @@ public sealed partial class Mod
         closest=default;float best=float.PositiveInfinity;
         for(int i=0;i<count;i++){
             var h=hits[i];
-            if(h.distance<best&&h.normal.y>minNormalY&&External(h.collider)&&(!forClimber||CollidesWithPlayer(h.collider))){closest=h;best=h.distance;}
+            bool ok=forClimber ? (External(h.collider)&&CollidesWithPlayer(h.collider)) : ExternalFlightObstacle(h.collider);
+            if(h.distance<best&&h.normal.y>minNormalY&&ok){closest=h;best=h.distance;}
         }
         return best<float.PositiveInfinity;
     }

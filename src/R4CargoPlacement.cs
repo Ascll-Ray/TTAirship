@@ -20,7 +20,7 @@ public sealed partial class Mod
         }
         Hook(typeof(PlayerManager),"StartPlaceMesh",nameof(CanStartMovingCargo),nameof(CargoMeshStarted),typeof(GameObject),typeof(float),typeof(PlaceMeshFlags),typeof(PlaceMeshRules));
         Hook(typeof(PlayerManager),"DoPositionCheck",nameof(CargoBeforePositionCheck),nameof(CargoAfterPositionCheck));
-        Hook(typeof(PlayerManager),"CalculateGhostedMeshValidPosition",nameof(CargoObservePlacementHit),null,typeof(RaycastHit));
+        Hook(typeof(PlayerManager),"CalculateGhostedMeshValidPosition",nameof(CargoBeforeGhostedPositionValidation),null,typeof(RaycastHit));
         Hook(typeof(PlayerManager),"IsHitPointOutOfBounds",nameof(CargoObservePlacementHit),null,typeof(RaycastHit));
         Hook(typeof(PlayerManager),"AttemptToPlaceMesh",nameof(CargoBeforePlacementAttempt),nameof(CargoAfterPlacementAttempt));
         Hook(typeof(PlayerManager),"PlaceMeshInWorld",nameof(CargoBeforeNativePlacement),nameof(CargoAfterNativePlacement));
@@ -28,6 +28,7 @@ public sealed partial class Mod
         Hook(typeof(PlayerManager),"EnterInspectGearMode",null,nameof(CargoInspectStarted),typeof(GearItem),typeof(Container),typeof(IceFishingHole),typeof(Harvestable),typeof(CookingPotItem));
         Hook(typeof(PlayerManager),"ExitInspectGearMode",nameof(CargoBeforeInspectExit),nameof(CargoAfterInspectExit),typeof(bool));
         Hook(typeof(GearItem),"Drop",null,nameof(CargoGearDropped),typeof(int),typeof(bool),typeof(bool),typeof(bool));
+        Hook(typeof(PlayerManager),"Drop",null,nameof(CargoHandDropped),typeof(GameObject),typeof(bool));
         Hook(typeof(PlayerManager),"DropRigidBody",null,nameof(CargoHandDropped),typeof(GameObject),typeof(bool));
         Hook(typeof(Inventory),"SpawnNewDroppedDecorationStorage",null,nameof(CargoDecorationBoxDropped),typeof(Transform),typeof(string).MakeByRefType());
         Hook(typeof(Inventory),"AddGear",nameof(CargoBeforeTransfer),nameof(CargoGearInInventory),typeof(GearItem),typeof(bool));
@@ -232,11 +233,17 @@ public sealed partial class Mod
         if(__state!=null)CargoBreakdownFinished(__state);
     }
 
+    static int lastDropWatchFrame=-1;
+    static readonly HashSet<int> droppedWatchIds=new();
     static void CargoHandDropped(GameObject __0)
     {
         if(__0!=null)ReleaseConfirmedShoreClaim(__0);
-        if(ship!=null && __0!=null && __0.GetComponent<GearItem>()!=null)
-            MelonCoroutines.Start(CargoAfterDropFrame(__0,ship));
+        if(ship!=null && __0!=null && __0.GetComponent<GearItem>()!=null){
+            int frame=Time.frameCount;
+            if(frame!=lastDropWatchFrame){lastDropWatchFrame=frame;droppedWatchIds.Clear();}
+            if(droppedWatchIds.Add(__0.GetInstanceID()))
+                MelonCoroutines.Start(CargoAfterDropFrame(__0,ship));
+        }
     }
 
     // The native lit-item drop clears the hand only after DropRigidBody returns;

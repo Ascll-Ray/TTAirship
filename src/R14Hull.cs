@@ -44,5 +44,10 @@ internal static class R14Hull
         var divider=data.Colliders.Single(c=>c.Name=="COL_CAB_Wall_WashDivider");
         float stop=-2.15f-nodes[divider.Node].Pivot[0];
         for(int i=0;i<divider.Vertices.Length;i+=3)divider.Vertices[i]=Math.Max(stop,divider.Vertices[i]);
+        // Align the saloon-facing side of the bedroom bulkhead collider with the visible panel (-3.4622 m).
+        var bedroomCross=data.Colliders.Single(c=>c.Name=="COL_CAB_Wall_BedroomCross");
+        float crossPivotZ=nodes[bedroomCross.Node].Pivot[2];
+        for(int i=2;i<bedroomCross.Vertices.Length;i+=3)
+            if(crossPivotZ+bedroomCross.Vertices[i]>-3.50f)bedroomCross.Vertices[i]=-3.4620f-crossPivotZ;
     }
 }

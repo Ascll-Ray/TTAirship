@@ -54,12 +54,12 @@ public static class FlightKinematics
         float pitch=MathF.Asin(Math.Clamp(Vector3.Transform(Vector3.UnitZ,pose.Rotation).Y,-1f,1f))*degrees;
         if(up!=0){
             after=default;
-            end=Sweep(pose,ref after,up,0,pitch,dt,radius,sideDragSeconds,clear,out accepted);
+            end=Sweep(pose,ref after,up,0,pitch,dt,radius,sideDragSeconds,clear,out accepted,keepRotation:true);
             if(accepted>0)return new(end,default,up*accepted,0);
         }
         if(horizontal!=default && (up!=0 || yawRate!=0 || pitchTarget!=pitch)){
             after=horizontal;
-            end=Sweep(pose,ref after,0,0,pitch,dt,radius,sideDragSeconds,clear,out accepted);
+            end=Sweep(pose,ref after,0,0,pitch,dt,radius,sideDragSeconds,clear,out accepted,keepRotation:true);
             if(accepted>0)return new(end,after.Scale(accepted),0,0);
         }
         if(horizontal.Forward!=0 && horizontal.Right!=0){
@@ -68,7 +68,7 @@ public static class FlightKinematics
             for(int i=0;i<2;i++){
                 bool tryForward=i==0 ? forwardFirst : !forwardFirst;
                 after=tryForward ? new(horizontal.Forward,0) : new(0,horizontal.Right);
-                end=Sweep(pose,ref after,0,0,pitch,dt,radius,sideDragSeconds,clear,out accepted);
+                end=Sweep(pose,ref after,0,0,pitch,dt,radius,sideDragSeconds,clear,out accepted,keepRotation:true);
                 if(accepted>0)return new(end,after.Scale(accepted),0,0);
             }
         }
@@ -76,7 +76,8 @@ public static class FlightKinematics
     }
 
     static Pose Sweep(Pose pose,ref HorizontalVelocity velocity,float up,float yawRate,float pitchTarget,
-        float dt,float radius,float sideDragSeconds,Func<Pose,Vector3,float,bool> clear,out float acceptedFraction)
+        float dt,float radius,float sideDragSeconds,Func<Pose,Vector3,float,bool> clear,out float acceptedFraction,
+        bool keepRotation=false)
     {
         acceptedFraction=1f;
         dt=Math.Clamp(dt,0,.1f);
@@ -85,10 +86,11 @@ public static class FlightKinematics
         var nose=Vector3.Transform(Vector3.UnitZ,pose.Rotation);
         float heading=MathF.Atan2(nose.X,nose.Z);
         float pitch=MathF.Asin(Math.Clamp(nose.Y,-1,1));
-        float turn=yawRate*rad*dt;
-        float tilt=pitchTarget*rad-pitch;
+        float turn=keepRotation ? 0f : yawRate*rad*dt;
+        float tilt=keepRotation ? 0f : pitchTarget*rad-pitch;
+        if(!keepRotation && MathF.Abs(tilt)<=1e-6f)tilt=0f;
         float travel=(velocity.Speed+MathF.Abs(up))*dt;
-        float arc=radius*(MathF.Abs(turn)+MathF.Abs(tilt));
+        float arc=keepRotation ? 0f : radius*(MathF.Abs(turn)+MathF.Abs(tilt));
         int steps=Math.Max(1,(int)MathF.Ceiling((travel+arc)/.12f));
         float stepTime=dt/steps;
         float cosStep=MathF.Cos(turn/steps),sinStep=MathF.Sin(turn/steps);
@@ -96,7 +98,7 @@ public static class FlightKinematics
         for(int i=1;i<=steps;i++){
             float t=(float)i/steps;
             float yaw=heading+turn*t;
-            var rot=Quaternion.CreateFromYawPitchRoll(yaw,-(pitch+tilt*t),0);
+            var rot=keepRotation ? pose.Rotation : Quaternion.CreateFromYawPitchRoll(yaw,-(pitch+tilt*t),0);
             var nextVelocity=velocity;
             if(sideDragSeconds>0 && (turn!=0 || velocity.Right!=0)){
                 float along=velocity.Forward*cosStep+velocity.Right*sinStep;

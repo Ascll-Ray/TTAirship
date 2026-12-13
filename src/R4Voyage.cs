@@ -260,7 +260,7 @@ public sealed partial class Mod
             if(chartFocused)CloseChartFocus();
             voyage.Begin(scene,state,passage);
             issuedTravel=true;departureSealed=false;nativePlacedRegion="";approachHint="";cockpit.Release();
-            RestoreWeaponMask();RestoreDeckAntialiasing();ship.Fixtures.ReleaseWindowGlow();
+            RestoreWeaponMask();RestoreDeckAntialiasing();ship.Fixtures.ReleaseWindowGlow();chimneySteam?.Clear();
             R4NativeTravel.Start(endpoint,R4AirRoutes.DestinationSpawn(endpoint),slot,()=>SealDeparture(passage),
                 reason=>DepartureFailed(endpoint,reason));
             if(voyage.Passage!=null && deferredGate==null)Notice(string.Format(L10n.Pick("飞往{0}。","Flying to {0}."),endpoint.DisplayName));

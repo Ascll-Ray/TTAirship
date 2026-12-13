@@ -16,8 +16,9 @@ internal sealed partial class R4CabinEnvironment
     internal bool CargoRoomActive => shipRoot!=null && space!=null && registeredPlayer!=null &&
         registeredPlayer.m_IndoorSpaceTrigger==space;
     internal bool ContainsCargoPoint(Vector3 world) => shipRoot!=null && R4CabinShape.Contains(shipRoot.InverseTransformPoint(world));
+    internal bool ContainsCabinCargoPoint(Vector3 world) => shipRoot!=null && R4CabinShape.ContainsCabinCargo(shipRoot.InverseTransformPoint(world));
     internal bool IsCabinFurniture(DecorationItem item) => shipRoot!=null && item!=null && !item.transform.IsChildOf(shipRoot)
-        && (Mod.IsFittedInteriorRoot(item.gameObject) || ContainsCargoPoint(item.transform.position));
+        && (Mod.IsFittedInteriorRoot(item.gameObject) || Mod.IsRegisteredDeckCargo(item.gameObject) || ContainsCabinCargoPoint(item.transform.position));
     partial void LeaveCargoCustomization() => R4CargoSafehouse.Leave(this);
 }
 
@@ -42,6 +43,7 @@ internal static class R4CargoSafehouse
         Hook(typeof(SafehouseManager),"MaybeUpdateLastSafePosition",postfix:nameof(LastSafePosition));
         Hook(typeof(SafehouseManager),"IsDecorationItemInsideSafehouse",postfix:nameof(DecorationInside));
         Hook(typeof(PlayerManager),"IsHitPointOutOfBounds",postfix:nameof(HitOutside));
+        Hook(typeof(PlayerManager),"IsWall",postfix:nameof(RejectWindowGlassWall));
         Hook(typeof(DecorationItem),"get_IsEnabled",postfix:nameof(DecorationEnabled));
         Hook(typeof(DecorationItem),"OnStartCustomization",prefix:nameof(CanHighlightDecoration));
         Hook(typeof(DecorationItem),"PerformInteraction",prefix:nameof(CanOperateDecoration));
@@ -98,8 +100,13 @@ internal static class R4CargoSafehouse
         if(cabin?.CargoRoomActive!=true || (editing!=cabin && __instance.m_ObjectToPlaceDecorationItem==null))return;
         // Override just the native region-boundary test. Floor/wall categories,
         // obstacles, overlap checks and placement limits are evaluated separately.
-        __result=__0.collider==null || !(cabin.ContainsCargoPoint(__0.point) ||
-            cabin.ContainsCargoPoint(__0.point+__0.normal*.015f));
+        __result=__0.collider==null || !(cabin.ContainsCabinCargoPoint(__0.point) ||
+            cabin.ContainsCabinCargoPoint(__0.point+__0.normal*.025f));
+    }
+
+    static void RejectWindowGlassWall(RaycastHit __0,ref bool __result)
+    {
+        if(__result && __0.collider!=null && Mod.IsCabinWindowCollider(__0.collider))__result=false;
     }
 
     static void DecorationEnabled(DecorationItem __instance,ref bool __result)

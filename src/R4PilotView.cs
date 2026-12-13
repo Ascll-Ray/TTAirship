@@ -154,10 +154,12 @@ public sealed partial class Mod
             if(!LiveHull())return;
             if((controls.Seated || chartFocused) && mutedWeaponCamera!=null && __instance.m_WeaponCamera==mutedWeaponCamera)
                 renderWeaponCamera=false;
-            if(!windowRender.Ready || __0==null || __instance!=GameManager.GetCameraGlobalRT())return;
-            var fixtures=ship!.Fixtures;
+            if(__0==null || __instance!=GameManager.GetCameraGlobalRT())return;
             var world=__instance.m_WorldCamera;
             if(world==null)return;
+            if(chimneyDisplay.Ready)try{chimneySteam?.PrepareRender(world);}catch(Exception error){chimneyDisplay.Failed(error);chimneySteam?.Hide();}
+            if(!windowRender.Ready)return;
+            var fixtures=ship!.Fixtures;
             fixtures.DrawWindowGround(world,ship);
             if(!chartFocused && fixtures.DrawWindowGlow(__instance,__0))__state=fixtures;
         }catch(Exception error){windowRender.Failed(error);ship?.Fixtures.ReleaseWindowGlow();}

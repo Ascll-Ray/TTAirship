@@ -80,6 +80,29 @@ internal sealed partial class R4CargoPayload
             copy.Collect<GearPlacePoint>(root,"slot",_=>"slot",(part,point)=>{
                 var gear=point.GetPlacedGear();
                 if(gear==null)return;
+                if(gear.m_CookingPotItem is {} dummy && (dummy.IsDummyPot() || gear.m_DisableSerialization)){
+                    var food=dummy.m_GearItemBeingCooked;
+                    if(food==null){
+                        if(!string.IsNullOrEmpty(dummy.m_GearItemGUIDFromDeserialize))
+                            throw new InvalidDataException("等待炉眼食材恢复");
+                        return;
+                    }
+                    if(!R4CargoIdentity.TryReadKeyForRemoval(food.gameObject,out var foodKey) || foodKey.Kind!="gear")
+                        throw new InvalidDataException("无法保存炉眼食材 "+food.name);
+                    if(string.IsNullOrEmpty(foodKey.Id)){
+                        foodKey.Id=Guid.NewGuid().ToString("D");
+                        ObjectGuid.MaybeAttachObjectGuidAddOrReplace(food.gameObject,foodKey.Id);
+                    }
+                    food.m_ObjectGuid=food.GetComponent<ObjectGuid>();
+                    if(food.m_ObjectGuid==null || ObjectGuid.MaybeGetGuidFromGameObject(food.gameObject)!=foodKey.Id)
+                        throw new InvalidDataException("炉眼食材的存档身份未登记 "+food.name);
+                    var dummyJson=dummy.Serialize();
+                    if(!string.IsNullOrEmpty(dummyJson))part.Data="dummy:"+dummyJson;
+                    var capturedFood=Capture(food.gameObject,foodKey,ancestors);
+                    capturedFood.Active=true;
+                    part.Attached=new(){Key=foodKey,Item=capturedFood};
+                    return;
+                }
                 if(!R4CargoIdentity.TryDescribe(gear.gameObject,true,out var childKey) || childKey.Kind!="gear")
                     throw new InvalidDataException("无法保存设备槽中的物品 "+gear.name);
                 part.Attached=new(){Key=childKey,Item=Capture(gear.gameObject,childKey,ancestors)};
@@ -402,7 +425,7 @@ internal sealed partial class R4CargoPayload
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void RestoreSlotPart(Part part,GameObject go)
-        =>RestoreSlot(go.GetComponent<GearPlacePoint>(),part.Attached);
+        =>RestoreSlot(go.GetComponent<GearPlacePoint>(),part.Attached,part.Data);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void RestoreCookingPart(Part part,GameObject go)
@@ -460,10 +483,30 @@ internal sealed partial class R4CargoPayload
     static void RestoreBrokenPart(Part part,GameObject go)
         =>go.GetComponent<BrokenDecorationInteraction>().UpdateState(Enum.Parse<BrokenDecorationState>(part.Data));
 
-    static void RestoreSlot(GearPlacePoint point,PackedDecoration? row)
+    static void RestoreSlot(GearPlacePoint point,PackedDecoration? row,string slotData="")
     {
         var current=point.GetPlacedGear();
-        if(current!=null && row!=null && R4CargoIdentity.NativeId(current.gameObject)==row.Key.Id){
+        bool isDummy=current!=null && (current.m_CookingPotItem?.IsDummyPot()==true || current.m_DisableSerialization);
+        if(isDummy && current!.m_CookingPotItem is {} oldDummy){
+            var currentFood=oldDummy.m_GearItemBeingCooked;
+            if(row!=null && currentFood!=null && R4CargoIdentity.NativeId(currentFood.gameObject)==row.Key.Id){
+                if(slotData.StartsWith("dummy:",StringComparison.Ordinal) && point.m_FireToAttach!=null && point.m_FireToAttach.IsBurning()){
+                    row.Item.ApplyToExisting(currentFood.gameObject,row.Key,point.transform.position,point.transform.rotation,point);
+                    if(currentFood.gameObject.activeSelf)currentFood.gameObject.SetActive(false);
+                    ApplyDummyPotProgress(oldDummy,slotData);
+                    return;
+                }
+                if(currentFood.transform.IsChildOf(current.transform)){
+                    currentFood.transform.SetParent(null,true);
+                    currentFood.gameObject.SetActive(true);
+                }
+                oldDummy.m_GearItemBeingCooked=null;
+            }else if(currentFood!=null && currentFood.transform.IsChildOf(current.transform)){
+                oldDummy.m_GearItemBeingCooked=null;
+                GearManager.DestroyGearObject(currentFood);
+            }
+        }
+        if(current!=null && !isDummy && row!=null && R4CargoIdentity.NativeId(current.gameObject)==row.Key.Id){
             row.Item.ApplyToExisting(current.gameObject,row.Key,point.transform.position,point.transform.rotation,point);
             // Vanilla PlaceGear returns immediately for an occupied socket, including this pot.
             current.SetPlacePoint(point);
@@ -476,8 +519,30 @@ internal sealed partial class R4CargoPayload
         if(row==null)return;
         var previous=R4CargoIdentity.TryFindSaved(row.Key);
         var go=row.Item.Restore(row.Key,point.transform.position,point.transform.rotation,point);
-        try {point.PlaceGear(go.GetComponent<GearItem>(),true);}
+        if(!go.activeSelf)go.SetActive(true);
+        var gearItem=go.GetComponent<GearItem>();
+        try {
+            point.PlaceGear(gearItem,true);
+            if(slotData.StartsWith("dummy:",StringComparison.Ordinal) && point.m_FireToAttach!=null && point.m_FireToAttach.IsBurning()){
+                if(point.GetPlacedGear()==gearItem && gearItem.m_CookingPotItem==null)
+                    point.UpdateAttachedFire(null,gearItem);
+                if(point.GetPlacedGear()?.m_CookingPotItem is {} spawnedDummy && spawnedDummy.IsDummyPot())
+                    ApplyDummyPotProgress(spawnedDummy,slotData);
+            }
+        }
         catch {if(go!=previous)DiscardCreated(go);throw;}
+    }
+
+    static void ApplyDummyPotProgress(CookingPotItem dummy,string slotData)
+    {
+        if(!slotData.StartsWith("dummy:",StringComparison.Ordinal))return;
+        try{
+            var proxy=Utils.DeserializeObject<CookingPotItemSaveDataProxy>(slotData["dummy:".Length..]);
+            if(proxy!=null){
+                dummy.m_CookingElapsedHours=proxy.m_CookingElapsedHours;
+                dummy.m_GracePeriodElapsedHours=proxy.m_GracePeriodElapsedHours;
+            }
+        }catch{}
     }
 
 

@@ -92,6 +92,7 @@ public sealed partial class Mod
         return null;
     }
     static bool DeckOwns(Transform? t)=>DeckOwner(t)!=null;
+    internal static bool IsRegisteredDeckCargo(GameObject root)=>root!=null && deckItems.ContainsKey(root.GetInstanceID());
 
     // Use real solid support, including existing furniture tops. A wall or terrain
     // between the sample and the hull wins the same ray, so shore gear stays ashore.
@@ -162,33 +163,120 @@ public sealed partial class Mod
         return best;
     }
 
+    static bool IsInsideEnclosedCabin(AirshipAsset owner,GameObject root,Bounds? knownBounds=null)
+    {
+        if(owner?.Root==null || root==null || !root.activeInHierarchy || CargoIsStored(root))return false;
+        var hull=owner.Root.transform;
+        if(R4CabinShape.ContainsCabinCargo(hull.InverseTransformPoint(root.transform.position)))return true;
+        var b=knownBounds ?? CargoBounds(root);
+        return b.size.sqrMagnitude>0 && R4CabinShape.ContainsCabinCargo(hull.InverseTransformPoint(b.center));
+    }
+
     static float PlacementFloorGap(AirshipAsset owner,Bounds bounds,bool furniture,float normalGap)
     {
         // Some native furniture uses a body collider above the visible feet.
         // Allow that gap inside the cabin without enlarging loose gear probes.
-        return furniture && R4CabinShape.Contains(owner.Root.transform.InverseTransformPoint(bounds.center))
+        return furniture && R4CabinShape.ContainsCabinCargo(owner.Root.transform.InverseTransformPoint(bounds.center))
             ? Math.Max(normalGap,.22f) : normalGap;
     }
 
-    static CargoContact? SupportedCargo(GameObject root,bool allowWall,float floorGap=.11f)
+    static bool IsWallOnlyCargo(GameObject root)
+    {
+        if(root==null)return false;
+        if(R14Furnishing.TryGetCustomWallMount(root,out _,out _,out _))return true;
+        var deco=root.GetComponent<DecorationItem>();
+        return deco!=null &&
+            (deco.m_PlacementRules & Il2CppTLD.Placement.PlaceMeshRules.AllowWallPlacement)!=0 &&
+            (deco.m_PlacementRules & Il2CppTLD.Placement.PlaceMeshRules.AllowFloorPlacement)==0;
+    }
+
+    internal static bool TryGetWallProbe(GameObject root,Bounds worldBounds,out Vector3 center,out Vector3 scaledExtents)
+    {
+        var t=root.transform;
+        var s=t.lossyScale;
+        if(R14Furnishing.TryGetCustomWallMount(root,out _,out _,out var customLocal)){
+            center=t.TransformPoint(customLocal.center);
+            var e=customLocal.extents;
+            scaledExtents=new(Math.Abs(e.x*s.x),Math.Abs(e.y*s.y),Math.Abs(e.z*s.z));
+            return true;
+        }
+        var toLocal=t.worldToLocalMatrix;
+        bool hasLocal=false;
+        Bounds local=default;
+        foreach(var mf in root.GetComponentsInChildren<MeshFilter>()){
+            var mr=mf.GetComponent<MeshRenderer>();
+            if(mf.sharedMesh==null || mr==null || !mr.enabled)continue;
+            var m=toLocal*mf.transform.localToWorldMatrix;
+            var mb=mf.sharedMesh.bounds;var lo=mb.min;var hi=mb.max;
+            for(int c=0;c<8;c++){
+                var pt=m.MultiplyPoint3x4(new Vector3((c&1)==0?lo.x:hi.x,(c&2)==0?lo.y:hi.y,(c&4)==0?lo.z:hi.z));
+                if(!hasLocal){local=new Bounds(pt,Vector3.zero);hasLocal=true;}
+                else local.Encapsulate(pt);
+            }
+        }
+        if(hasLocal){
+            center=t.TransformPoint(local.center);
+            var e=local.extents;
+            scaledExtents=new(Math.Abs(e.x*s.x),Math.Abs(e.y*s.y),Math.Abs(e.z*s.z));
+            return true;
+        }
+        center=worldBounds.center;
+        scaledExtents=Vector3.zero;
+        return false;
+    }
+
+    static CargoContact? WallContact(GameObject root,Bounds bounds)
+    {
+        var item=root.transform;
+        bool hasLocal=TryGetWallProbe(root,bounds,out var b,out var localExtents);
+        var e=bounds.extents;
+        CargoContact? best=null;
+        float bestGap=float.PositiveInfinity;
+        var probes=new[]{(item.forward,localExtents.z),(item.right,localExtents.x),(item.up,localExtents.y)};
+        foreach(var (axis,localHalf) in probes){
+            if(Math.Abs(axis.y)>.85f)continue;
+            float reach=hasLocal ? localHalf : Math.Abs(axis.x)*e.x+Math.Abs(axis.y)*e.y+Math.Abs(axis.z)*e.z;
+            for(int s=-1;s<=1;s+=2){
+                var face=DeckContact(item,b,axis*s,reach+.26f);
+                if(face is not {Aboard:true} c)continue;
+                float gap=c.Distance-reach;
+                bool hull=c.Parent==null;
+                bool bestHull=best is {Parent:null};
+                if(!best.HasValue || (hull && !bestHull) || (hull==bestHull && gap<bestGap)){
+                    best=c;bestGap=gap;
+                }
+            }
+        }
+        return best;
+    }
+
+    static bool IsExternalWorldFloor(CargoContact? contact)
+        => contact is {Aboard:false} ext && R4CargoIdentity.Root(ext.Surface.gameObject)==null;
+
+    static CargoContact? SupportedCargo(GameObject root,bool allowWall,float floorGap=.11f,bool allowCabinFallback=false)
     {
         var item=root.transform;var t=ship!.Root.transform;
         var envelope=R4CabinShape.Envelope;envelope.Expand(new Vector3(9,4,5));
         if(!envelope.Contains(t.InverseTransformPoint(item.position)))return null;
-        var bounds=CargoBounds(root);var b=bounds.center;var e=bounds.extents;
+        var bounds=CargoBounds(root);var b=bounds.center;
+        bool inCabin=R4CabinShape.ContainsCabinCargo(t.InverseTransformPoint(b))
+            || R4CabinShape.ContainsCabinCargo(t.InverseTransformPoint(item.position));
+        if(allowWall && IsWallOnlyCargo(root)){
+            // Decorations can mount on walls. Use their local thin axis and never
+            // bind wall-only items onto a floor cabinet directly beneath them.
+            if(inCabin && WallContact(root,bounds) is {Aboard:true} wallOnlyHit)return wallOnlyHit;
+            if(allowCabinFallback && ship!.HullSupport!=null && IsInsideEnclosedCabin(ship!,root,bounds))
+                return new(ship!.HullSupport,null,true,0);
+            return null;
+        }
         var floor=FloorContact(root,bounds,PlacementFloorGap(ship!,bounds,allowWall,floorGap));
         if(floor is {Aboard:true})return floor;
-        if(!allowWall || !R4CabinShape.Contains(t.InverseTransformPoint(b)))return null;
-        // Decorations can mount on walls. Use their local thin axis (not a world
-        // AABB face, which can be far from a rotated picture).
-        foreach(var axis in new[]{item.forward,item.right,item.up}){
-            if(Math.Abs(axis.y)>.8f)continue;
-            float reach=Math.Abs(axis.x)*e.x+Math.Abs(axis.y)*e.y+Math.Abs(axis.z)*e.z;
-            var face=DeckContact(item,b,axis,reach+.075f);
-            if(face is {Aboard:true})return face;
-            face=DeckContact(item,b,-axis,reach+.075f);
-            if(face is {Aboard:true})return face;
+        if(allowWall && inCabin){
+            var wall=WallContact(root,bounds);
+            if(wall is {Aboard:true})return wall;
         }
+        if(!IsExternalWorldFloor(floor) && allowCabinFallback && ship!.HullSupport!=null && IsInsideEnclosedCabin(ship!,root,bounds))
+            return new(ship!.HullSupport,null,true,0);
         return null;
     }
 
@@ -200,14 +288,14 @@ public sealed partial class Mod
             LastWorld=A(item.position),LastRotation=CargoArray(item.rotation)};
     }
 
-    static bool BindSupported(GameObject root)
+    static bool BindSupported(GameObject root,bool forceSettle=false)
     {
         if(CargoInPlayerUse(root) || !R4CargoIdentity.TryDescribe(root,false,out var info))return false;
         var rb=root.GetComponent<Rigidbody>();
-        if(rb!=null && !rb.isKinematic && !rb.IsSleeping() &&
+        if(!forceSettle && rb!=null && !rb.isKinematic && !rb.IsSleeping() &&
             (rb.linearVelocity.sqrMagnitude>.035f*.035f || rb.angularVelocity.sqrMagnitude>.12f*.12f))return false;
-        float floorGap=rb!=null && !rb.isKinematic ? .015f : .11f;
-        var contact=SupportedCargo(root,info.Kind is "decoration" or "placeable",floorGap);
+        float floorGap=rb!=null && !rb.isKinematic && !IsInsideEnclosedCabin(ship!,root) ? .015f : .11f;
+        var contact=SupportedCargo(root,info.Kind is "decoration" or "placeable",floorGap,allowCabinFallback:true);
         return contact.HasValue && RegisterCargo(root,contact.Value);
     }
 
@@ -238,7 +326,17 @@ public sealed partial class Mod
         deckItems[id]=item;
         if(localShoreDecorations.Remove(CargoToken(pose.Key)))RememberCargoClaim(pose.Key);
         item.Freeze();
+        pendingShadowPurge=true;
+        if(!deferShadowPurge)FlushShadowPurge();
         return item;
+    }
+
+    static bool deferShadowPurge,pendingShadowPurge;
+    static void FlushShadowPurge()
+    {
+        if(!pendingShadowPurge)return;
+        pendingShadowPurge=false;
+        NotifyCargoRestoredForShadows();
     }
 
     static void AssignSupport(DeckItem item,CargoContact contact)
@@ -427,9 +525,16 @@ public sealed partial class Mod
         cargoRestorePending=false;
         deckScanUntil=Time.unscaledTime+8;
         deckScanAt=0;cargoRetryAt=0;
-        FitPendingInterior(wholeCabin:true);
-        if(signalDescent==null)TickCargo();
-        else if(missingCargo.Count>0)FindSavedCargo();
+        bool outerShadowDefer=deferShadowPurge;
+        deferShadowPurge=true;
+        try{
+            FitPendingInterior(wholeCabin:true);
+            if(signalDescent==null)TickCargo();
+            else if(missingCargo.Count>0)FindSavedCargo();
+        }finally{
+            deferShadowPurge=outerShadowDefer;
+            if(!outerShadowDefer)FlushShadowPurge();
+        }
         // An existing native instance can win a saved identity. Its staged twin never entered the scene.
         if(ship!=null){
             foreach(var unused in ship.PreparedFurniture.Values)if(unused!=null)UnityEngine.Object.Destroy(unused);
@@ -439,6 +544,9 @@ public sealed partial class Mod
 
     static void FindSavedCargo()
     {
+        bool outerShadowDefer=deferShadowPurge;
+        deferShadowPurge=true;
+        try{
         bool restored=false;
         for(int i=missingCargo.Count-1;i>=0;i--){
             var pose=missingCargo[i];
@@ -540,7 +648,13 @@ public sealed partial class Mod
             foreach(var item in deckItems.Values.Where(d=>d.Root!=null&&!d.Held&&d.Surface==null))RestoreSupport(item);
         }
         if(missingCargo.Count==0)legacyRecovery=null;
+        }finally{
+            deferShadowPurge=outerShadowDefer;
+            if(!outerShadowDefer)FlushShadowPurge();
+        }
     }
+
+    static partial void NotifyCargoRestoredForShadows();
 
     static void RestoreSupport(DeckItem item)
     {
@@ -559,10 +673,11 @@ public sealed partial class Mod
             }
             if(item.SupportRoot==null && missingCargo.Any(Matches))return;
         }
-        var contact=SupportedCargo(item.Root,item.Pose.Key.Kind is "decoration" or "placeable");
+        bool missingSavedParent=key!=null && item.SupportRoot==null;
+        var contact=SupportedCargo(item.Root,item.Pose.Key.Kind is "decoration" or "placeable",allowCabinFallback:!missingSavedParent);
         if(contact is {Aboard:true} && (item.SupportRoot==null || contact.Value.Parent?.Root==item.SupportRoot))
             AssignSupport(item,contact.Value);
-        else if(item.Surface==null && item.Pose.OriginalMount && ship!=null)
+        else if(!missingSavedParent && item.Surface==null && ship!=null && (item.Pose.OriginalMount || IsInsideEnclosedCabin(ship,item.Root)))
             item.Surface=ship.HullSupport;
     }
 
@@ -586,6 +701,18 @@ public sealed partial class Mod
             item.RememberPose();item.Pose.SupportPosition=parent.Pose.Position;
             changedSupports.Add(id);return;
         }
+        if(IsWallOnlyCargo(root)){
+            var wallSupport=SupportedCargo(root,true,.015f,allowCabinFallback:true);
+            if(wallSupport is {Aboard:true}){
+                if((root.transform.position-item.LastPosition).sqrMagnitude>.000001f ||
+                    Quaternion.Angle(root.transform.rotation,item.LastOrientation)>.05f){
+                    item.RememberPose();changedSupports.Add(id);
+                }
+                AssignSupport(item,wallSupport.Value);
+                item.Freeze();
+                return;
+            }
+        }
         var original=SupportedCargo(root,item.Pose.Key.Kind is "decoration" or "placeable",.015f);
         if(original.HasValue){
             // Vanilla breakdown may already have lowered this surface object.
@@ -604,6 +731,10 @@ public sealed partial class Mod
             if(landing.Value.Aboard){
                 item.RememberPose();AssignSupport(item,landing.Value);changedSupports.Add(id);return;
             }
+        }
+        if(ship?.HullSupport!=null && IsInsideEnclosedCabin(ship,root)){
+            item.RememberPose();AssignSupport(item,new(ship.HullSupport,null,true,0));
+            item.Freeze();changedSupports.Add(id);return;
         }
         ForgetStanding(id,item);
         if(landing.HasValue)return;
@@ -690,8 +821,33 @@ public sealed partial class Mod
             int id=root.GetInstanceID();
             if(!deckItems.ContainsKey(id) && !settlingCargo.ContainsKey(id))roots[id]=root;
         }
-        foreach(var root in roots.Values.OrderBy(go=>go.transform.position.y))
-            BindSupported(root);
+        bool outerShadowDefer=deferShadowPurge;
+        deferShadowPurge=true;
+        try{
+            foreach(var root in roots.Values.OrderBy(go=>go.transform.position.y))
+                BindSupported(root);
+        }finally{
+            deferShadowPurge=outerShadowDefer;
+            if(!outerShadowDefer)FlushShadowPurge();
+        }
+    }
+
+    internal static void CarrySettlingCargo(Vector3 oldShipPos,Quaternion oldShipRot,Vector3 nextShipPos,Quaternion nextShipRot)
+    {
+        if(settlingCargo.Count==0 || ship?.Root==null)return;
+        var invOld=Quaternion.Inverse(oldShipRot);
+        var rotDelta=nextShipRot*invOld;
+        foreach(var entry in settlingCargo.Values){
+            var root=entry.Root;
+            if(root==null || !root.activeInHierarchy || CargoIsStored(root) || CargoInPlayerUse(root) || IsRegisteredDeckCargo(root))continue;
+            var t=root.transform;
+            var localPos=invOld*(t.position-oldShipPos);
+            if(!R4CabinShape.ContainsCabinCargo(localPos)){
+                var b=CargoBounds(root);
+                if(b.size.sqrMagnitude<=0 || !R4CabinShape.ContainsCabinCargo(invOld*(b.center-oldShipPos)))continue;
+            }
+            t.SetPositionAndRotation(nextShipPos+nextShipRot*localPos,rotDelta*t.rotation);
+        }
     }
 
     static void TickCargo()
@@ -710,7 +866,16 @@ public sealed partial class Mod
         if(settlingCargo.Count==0)return;
         foreach(var entry in settlingCargo.ToArray()){
             var (root,until)=entry.Value;
-            if(root==null || now>until || !root.activeInHierarchy || BindSupported(root))settlingCargo.Remove(entry.Key);
+            if(root==null || !root.activeInHierarchy || CargoIsStored(root) || CargoInPlayerUse(root)){
+                settlingCargo.Remove(entry.Key);continue;
+            }
+            if(BindSupported(root,forceSettle:false)){
+                settlingCargo.Remove(entry.Key);continue;
+            }
+            if(now>until){
+                if(ship!=null && IsInsideEnclosedCabin(ship,root))BindSupported(root,forceSettle:true);
+                settlingCargo.Remove(entry.Key);
+            }
         }
     }
     static void ClearCargo()
@@ -723,6 +888,8 @@ public sealed partial class Mod
         foreach(var item in deckItems.Values)if(!item.Held)item.Release();
         deckItems.Clear();missingCargo.Clear();deferredNativeCargo.Clear();settlingCargo.Clear();deckScanUntil=0;
         looseProps.Clear();changedSupports.Clear();checkStandingItems.Clear();supportAuditAt=0;
+        deferShadowPurge=pendingShadowPurge=false;
+        flightColliderCache.Clear();
     }
     static partial void ResetCargoPlacement();
     static partial void CarryPendingPlacement();

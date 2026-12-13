@@ -3,6 +3,192 @@ using UObject=UnityEngine.Object;
 
 namespace TTAirship;
 
+internal static class R4FlightLayers
+{
+    // Derived from TLD globalgamemanagers TagManager & DynamicsManager LayerCollisionMatrix:
+    // excludes non-solid / non-environment helper layers (Water=4, ParticleKiller=13, NoCollidePlayer=15,
+    // NPC=16, Gear=17, Corpse=20, Trigger*=10/21/25/30/31, SoundEmitter=22, InteractivePropNoCollidePlayer=24, NPCBones=27).
+    internal const int ObstacleMask =
+        (1 << 0)  | // Default
+        (1 << 3)  | // Legacy solid
+        (1 << 6)  | // Decoration
+        (1 << 7)  | // Train
+        (1 << 8)  | // Ground (terrain & lake/sea ice)
+        (1 << 9)  | // TerrainObject (trees, boulders, cliffs)
+        (1 << 11) | // Buildings (structures, fishing huts, bridges)
+        (1 << 12) | // InteractivePropNoCollideGear
+        (1 << 18) | // Container
+        (1 << 19) | // InteractiveProp
+        (1 << 26) | // CharacterControllerCollideOnly (map boundary)
+        (1 << 28);  // GroundNoNavmesh (cliffs, roofs, ice ridges)
+
+    const float EnvMinX=-7.5f, EnvStepX=.25f;
+    const float EnvMinZ=-32f, EnvStepZ=.50f;
+    const int EnvCols=60, EnvRows=132;
+    static float[]? hullMinY;
+    static float[]? hullMaxY;
+    static AssetData? preparedEnvelope;
+
+    internal static void PrepareHullEnvelope(AssetData data)
+    {
+        if(ReferenceEquals(preparedEnvelope,data))return;
+        int nCells=EnvCols*EnvRows;
+        var minY=new float[nCells];
+        var maxY=new float[nCells];
+        for(int i=0;i<nCells;i++){
+            minY[i]=float.PositiveInfinity;
+            maxY[i]=float.NegativeInfinity;
+        }
+        var pivots=new Dictionary<string,Vector3>(StringComparer.Ordinal);
+        if(data.Nodes!=null)
+            foreach(var n in data.Nodes)
+                if(n.Pivot!=null && n.Pivot.Length>=3)
+                    pivots[n.Name]=AirshipAsset.V(n.Pivot);
+
+        if(data.Colliders!=null){
+            foreach(var c in data.Colliders){
+                if(!string.Equals(c.Name,"COL_EXT_HullSkin",StringComparison.Ordinal))continue;
+                if(c.Vertices==null || c.Triangles==null)continue;
+                pivots.TryGetValue(c.Node,out var pivot);
+                var pts=new Vector3[c.Vertices.Length/3];
+                for(int j=0;j<pts.Length;j++)
+                    pts[j]=pivot+new Vector3(c.Vertices[3*j],c.Vertices[3*j+1],c.Vertices[3*j+2]);
+
+                for(int t=0;t+2<c.Triangles.Length;t+=3){
+                    var a=pts[c.Triangles[t]];
+                    var b=pts[c.Triangles[t+1]];
+                    var d=pts[c.Triangles[t+2]];
+                    float det=(b.x-a.x)*(d.z-a.z)-(b.z-a.z)*(d.x-a.x);
+                    bool validDet=Mathf.Abs(det)>=1e-8f;
+                    float invDet=validDet ? 1f/det : 0f;
+
+                    float triMinX=Mathf.Min(a.x,Mathf.Min(b.x,d.x));
+                    float triMaxX=Mathf.Max(a.x,Mathf.Max(b.x,d.x));
+                    float triMinZ=Mathf.Min(a.z,Mathf.Min(b.z,d.z));
+                    float triMaxZ=Mathf.Max(a.z,Mathf.Max(b.z,d.z));
+
+                    int ix0=Math.Clamp((int)MathF.Floor((triMinX-EnvMinX)/EnvStepX),0,EnvCols-1);
+                    int ix1=Math.Clamp((int)MathF.Floor((triMaxX-EnvMinX)/EnvStepX),0,EnvCols-1);
+                    int iz0=Math.Clamp((int)MathF.Floor((triMinZ-EnvMinZ)/EnvStepZ),0,EnvRows-1);
+                    int iz1=Math.Clamp((int)MathF.Floor((triMaxZ-EnvMinZ)/EnvStepZ),0,EnvRows-1);
+
+                    for(int ix=ix0;ix<=ix1;ix++){
+                        float x0=EnvMinX+ix*EnvStepX,x1=x0+EnvStepX;
+                        for(int iz=iz0;iz<=iz1;iz++){
+                            float z0=EnvMinZ+iz*EnvStepZ,z1=z0+EnvStepZ;
+                            int idx=ix*EnvRows+iz;
+                            float cMin=minY[idx],cMax=maxY[idx];
+
+                            // Exact min/max Y of triangle over [x0,x1]x[z0,z1]:
+                            // 1) triangle vertices inside cell
+                            RecordCellVertex(a,x0,x1,z0,z1,ref cMin,ref cMax);
+                            RecordCellVertex(b,x0,x1,z0,z1,ref cMin,ref cMax);
+                            RecordCellVertex(d,x0,x1,z0,z1,ref cMin,ref cMax);
+                            // 2) cell corners inside triangle
+                            if(validDet){
+                                RecordCellSample(x0,z0,a,b,d,invDet,ref cMin,ref cMax);
+                                RecordCellSample(x1,z0,a,b,d,invDet,ref cMin,ref cMax);
+                                RecordCellSample(x0,z1,a,b,d,invDet,ref cMin,ref cMax);
+                                RecordCellSample(x1,z1,a,b,d,invDet,ref cMin,ref cMax);
+                            }
+                            // 3) triangle edge intersections with cell borders
+                            RecordEdgeCellCuts(a,b,x0,x1,z0,z1,ref cMin,ref cMax);
+                            RecordEdgeCellCuts(b,d,x0,x1,z0,z1,ref cMin,ref cMax);
+                            RecordEdgeCellCuts(d,a,x0,x1,z0,z1,ref cMin,ref cMax);
+
+                            minY[idx]=cMin;
+                            maxY[idx]=cMax;
+                        }
+                    }
+                }
+            }
+        }
+        hullMinY=minY;
+        hullMaxY=maxY;
+        preparedEnvelope=data;
+    }
+
+    static void RecordCellVertex(Vector3 v,float x0,float x1,float z0,float z1,ref float minY,ref float maxY)
+    {
+        if(v.x<x0-1e-5f || v.x>x1+1e-5f || v.z<z0-1e-5f || v.z>z1+1e-5f)return;
+        if(v.y<minY)minY=v.y;
+        if(v.y>maxY)maxY=v.y;
+    }
+
+    static void RecordCellSample(float cx,float cz,Vector3 a,Vector3 b,Vector3 d,float invDet,ref float minY,ref float maxY)
+    {
+        float px=cx-a.x,pz=cz-a.z;
+        float u=(px*(d.z-a.z)-pz*(d.x-a.x))*invDet;
+        if(u<-1e-5f || u>1f+1e-5f)return;
+        float v=((b.x-a.x)*pz-(b.z-a.z)*px)*invDet;
+        if(v<-1e-5f || u+v>1f+1e-5f)return;
+        float y=a.y+u*(b.y-a.y)+v*(d.y-a.y);
+        if(y<minY)minY=y;
+        if(y>maxY)maxY=y;
+    }
+
+    static void RecordEdgeCellCuts(Vector3 p,Vector3 q,float x0,float x1,float z0,float z1,ref float minY,ref float maxY)
+    {
+        float dx=q.x-p.x,dz=q.z-p.z,dy=q.y-p.y;
+        if(Mathf.Abs(dx)>1e-7f){
+            float invDx=1f/dx;
+            CheckEdgeCutX(p,dy,dz,x0,invDx,z0,z1,ref minY,ref maxY);
+            CheckEdgeCutX(p,dy,dz,x1,invDx,z0,z1,ref minY,ref maxY);
+        }
+        if(Mathf.Abs(dz)>1e-7f){
+            float invDz=1f/dz;
+            CheckEdgeCutZ(p,dy,dx,z0,invDz,x0,x1,ref minY,ref maxY);
+            CheckEdgeCutZ(p,dy,dx,z1,invDz,x0,x1,ref minY,ref maxY);
+        }
+    }
+
+    static void CheckEdgeCutX(Vector3 p,float dy,float dz,float xLine,float invDx,float z0,float z1,ref float minY,ref float maxY)
+    {
+        float t=(xLine-p.x)*invDx;
+        if(t<=0f || t>=1f)return;
+        float z=p.z+t*dz;
+        if(z<z0-1e-5f || z>z1+1e-5f)return;
+        float y=p.y+t*dy;
+        if(y<minY)minY=y;
+        if(y>maxY)maxY=y;
+    }
+
+    static void CheckEdgeCutZ(Vector3 p,float dy,float dx,float zLine,float invDz,float x0,float x1,ref float minY,ref float maxY)
+    {
+        float t=(zLine-p.z)*invDz;
+        if(t<=0f || t>=1f)return;
+        float x=p.x+t*dx;
+        if(x<x0-1e-5f || x>x1+1e-5f)return;
+        float y=p.y+t*dy;
+        if(y<minY)minY=y;
+        if(y>maxY)maxY=y;
+    }
+
+    internal static bool TryGetFuselageBottomRefY(Vector3 local,out float refY)
+    {
+        var minY=hullMinY;
+        var maxY=hullMaxY;
+        if(minY==null || maxY==null){
+            refY=0f;
+            return false;
+        }
+        int ix=(int)MathF.Floor((local.x-EnvMinX)/EnvStepX);
+        int iz=(int)MathF.Floor((local.z-EnvMinZ)/EnvStepZ);
+        if((uint)ix>=EnvCols || (uint)iz>=EnvRows){
+            refY=0f;
+            return false;
+        }
+        int idx=ix*EnvRows+iz;
+        float colMinY=minY[idx],colMaxY=maxY[idx];
+        if(colMinY>colMaxY || local.y<colMinY-.45f || local.y>colMinY+.65f || colMaxY<local.y+.85f){
+            refY=0f;
+            return false;
+        }
+        refY=local.y+.50f;
+        return true;
+    }
+}
+
 public sealed partial class Mod
 {
     static readonly R4Impact hullImpact=new();
@@ -22,7 +208,23 @@ public sealed partial class Mod
     static Collider? supportOwner;
     static int supportTriangle;
     static int checkedShapeId,separatingHeightfield;
-    static bool checkedTerrain,checkedCapsule;
+    static bool checkedTerrain,checkedCapsule,checkedConcaveMesh;
+    static readonly (Vector3 End, Vector3 Dir, int Axis)[] boxEdgeRays={
+        // 4 X-edges
+        (new(-1,-1,-1),new(1,0,0),0),(new(-1,1,-1),new(1,0,0),0),(new(-1,-1,1),new(1,0,0),0),(new(-1,1,1),new(1,0,0),0),
+        // 4 Y-edges
+        (new(-1,-1,-1),new(0,1,0),1),(new(1,-1,-1),new(0,1,0),1),(new(-1,-1,1),new(0,1,0),1),(new(1,-1,1),new(0,1,0),1),
+        // 4 Z-edges
+        (new(-1,-1,-1),new(0,0,1),2),(new(1,-1,-1),new(0,0,1),2),(new(-1,1,-1),new(0,0,1),2),(new(1,1,-1),new(0,0,1),2),
+    };
+    static readonly Vector3[] faceProbeSigns={
+        new(0,0,0),
+        new(-1,-1,-1),new(1,-1,-1),new(-1,1,-1),new(1,1,-1),
+        new(-1,-1,1),new(1,-1,1),new(-1,1,1),new(1,1,1),
+        new(0,-1,-1),new(0,1,-1),new(0,-1,1),new(0,1,1),
+        new(-1,0,-1),new(1,0,-1),new(-1,0,1),new(1,0,1),
+        new(-1,-1,0),new(1,-1,0),new(-1,1,0),new(1,1,0)
+    };
     internal static float CollisionLampLevel=>hullImpact.LampLevel;
 
     static void ResetFlightImpact()
@@ -51,7 +253,7 @@ public sealed partial class Mod
             bool other=false;
             for(int i=0;i<lastBoxCount;i++){
                 var collider=overlaps[i];
-                if(External(collider) && collider.GetInstanceID()!=separatingHeightfield){other=true;break;}
+                if(ExternalFlightObstacle(collider) && collider.GetInstanceID()!=separatingHeightfield){other=true;break;}
             }
             if(!other)return true;
         }
@@ -84,7 +286,7 @@ public sealed partial class Mod
         bool clear=true;
         for(int i=0;i<count;i++){
             var obstacle=candidates[i];
-            if(!External(obstacle))continue;
+            if(!ExternalFlightObstacle(obstacle))continue;
             if(separatingHeightfield!=0 && obstacle.GetInstanceID()==separatingHeightfield)continue;
             // Rotation still uses its conservative swept bound. AdvanceTrack can
             // retry a pure translation at the old rotation to leave a contact.
@@ -112,6 +314,13 @@ public sealed partial class Mod
         return clear;
     }
 
+    static Vector3 SupportReference(Vector3 cellCenter)
+    {
+        var local=Quaternion.Inverse(stepRotation)*(cellCenter-stepStart);
+        float refY=R4FlightLayers.TryGetFuselageBottomRefY(local,out var lifted) ? lifted : local.y;
+        return stepStart+stepRotation*new Vector3(local.x,refY,local.z);
+    }
+
     static void ObserveSurface(int id,Surface surface)
     {
         var velocity=R4Impact.VelocityAt(N(impactLinearVelocity),N(impactAngularVelocity),N(surface.Point-impactOrigin));
@@ -131,28 +340,59 @@ public sealed partial class Mod
             checkedShapeId=id;
             var kind=obstacle.GetIl2CppType().Name;
             checkedCapsule=kind=="CapsuleCollider";
+            checkedConcaveMesh=kind=="MeshCollider" && obstacle.TryCast<MeshCollider>() is { convex:false };
             checkedTerrain=kind=="TerrainCollider" &&
                 Vector3.Dot(obstacle.transform.TransformVector(Vector3.up).normalized,Vector3.up)>.99999f;
         }
         if(checkedCapsule)return ClearCapsuleTranslation(obstacle,start,end,ext,q,direction,delta.magnitude);
         if(delta.y>0 && delta.x==0 && delta.z==0 && checkedTerrain &&
-           FaceRay(obstacle,(start+end)*.5f,rejectedExtents,q,Vector3.up,out var terrain) && terrain.Normal.y>.01f){
+           IsBelowOrTouchingUprightTerrain(obstacle,(start+end)*.5f,rejectedExtents,q)){
             // In an upright heightfield the solid column ends at a single
             // height. A vertical lift can only reduce its occupied length;
             // separate caves, bridges and props still receive their own tests.
             separatingHeightfield=obstacle.GetInstanceID();
             return true;
         }
+        var hullRef=SupportReference(start);
         bool penetrates=Penetration(obstacle,start,ext,q,out var before);
+        if(checkedConcaveMesh && penetrates){
+            // On a non-convex multi-sheet mesh, Penetration can return either a downward back-face MTD
+            // from an ice sheet OR a smaller MTD to a lower floor hiding a deeper upper ledge.
+            if(FaceRay(obstacle,start,ext,q,-direction,out var opposing) &&
+               Vector3.Dot(direction,opposing.Normal)<-.0001f)return false;
+            if(Vector3.Dot(direction,before.Normal)<=.0001f){
+                penetrates=false;
+            }else if(FaceRay(obstacle,start,ext,q,direction,out var deepestFront) &&
+                     (deepestFront.Depth>before.Depth+.0001f ||
+                      (Vector3.Dot(start-deepestFront.Point,deepestFront.Normal)<-.001f &&
+                       Vector3.Dot(hullRef-deepestFront.Point,deepestFront.Normal)<-.001f))){
+                before=deepestFront;
+                penetrates=false;
+            }
+        }
         if(!penetrates){
             bool touching=FaceRay(obstacle,start,ext,q,direction,out before) &&
                 (before.Depth<=.0001f || OverlapsObstacle(obstacle,start,ext,q)) &&
-                (Vector3.Dot(start-before.Point,before.Normal)>=-.001f || Vector3.Dot(impactOrigin-before.Point,before.Normal)>=-.001f);
+                (Vector3.Dot(start-before.Point,before.Normal)>=-.001f || Vector3.Dot(hullRef-before.Point,before.Normal)>=-.001f);
             if(!touching && !ExitingBuriedSurface(obstacle,start,end,ext,q,out before))return false;
         }
         if(Vector3.Dot(direction,before.Normal)<=.0001f)return false;
-        if(Penetration(obstacle,end,ext,q,out var after) &&
-           (Vector3.Dot(direction,after.Normal)<-.0001f || after.Depth>before.Depth+.0001f))return false;
+        bool endBlocked=Penetration(obstacle,end,ext,q,out var after) &&
+            (Vector3.Dot(direction,after.Normal)<-.0001f || after.Depth>before.Depth+.0001f);
+        if(checkedConcaveMesh){
+            if(FaceRay(obstacle,end,ext,q,-direction,out var endOpposing) &&
+               Vector3.Dot(direction,endOpposing.Normal)<-.0001f)return false;
+            if(FaceRay(obstacle,end,ext,q,before.Normal,out var endFront) &&
+               (Vector3.Dot(direction,endFront.Normal)<=.0001f || endFront.Depth>before.Depth+.0001f))return false;
+            if(endBlocked){
+                var flipped=-after.Normal;
+                bool coplanarBackface=Vector3.Dot(direction,flipped)>.0001f &&
+                    Vector3.Dot(flipped,before.Normal)>=.8f &&
+                    Mathf.Abs(Vector3.Dot(after.Point-before.Point,before.Normal))<=.03f &&
+                    Vector3.Dot(end-after.Point,flipped)>=RadiusOn(ext,q,flipped)-before.Depth-.0001f;
+                if(!coplanarBackface)return false;
+            }
+        }else if(endBlocked)return false;
         // A complex mesh can contain a floor AND a ceiling under one collider ID.
         // Certify the strips newly covered by this translation independently of
         // the old overlap. Never exempt the entire collider or neighbouring cells.
@@ -173,15 +413,64 @@ public sealed partial class Mod
             if(!OverlapsObstacle(obstacle,strip,half,q))continue;
             if(FaceRay(obstacle,strip,half,q,-direction,out var leading) &&
                Vector3.Dot(direction,leading.Normal)<-.0001f)return false;
-            if(!FaceRay(obstacle,strip,half,q,before.Normal,out var side) &&
-               !Penetration(obstacle,strip,half,q,out side))return false;
+            bool rayHit=FaceRay(obstacle,strip,half,q,before.Normal,out var side);
+            if(checkedConcaveMesh){
+                if(Penetration(obstacle,strip,half,q,out var stripPen)){
+                    if(!rayHit){
+                        side=stripPen;
+                        if(Vector3.Dot(direction,side.Normal)<=0f && !TryFlipBackface(obstacle,direction,before,start,ext,q,hullRef,ref side))return false;
+                    }else{
+                        // Also guard against a narrow protrusion/ceiling between sample rays caught by ComputePenetration.
+                        bool agreesFront=Vector3.Dot(direction,stripPen.Normal)>0f && Vector3.Dot(stripPen.Normal,side.Normal)>=.8f &&
+                            Mathf.Abs(Vector3.Dot(stripPen.Point-side.Point,before.Normal))<=.002f;
+                        if(!agreesFront){
+                            var candidate=stripPen;
+                            if(Vector3.Dot(direction,stripPen.Normal)>0f || !TryFlipBackface(obstacle,direction,before,start,ext,q,hullRef,ref candidate))return false;
+                        }
+                    }
+                }else if(!rayHit)return false;
+            }else if(!rayHit && !Penetration(obstacle,strip,half,q,out side))return false;
             if(Vector3.Dot(direction,side.Normal)<=0 || Vector3.Dot(side.Normal,before.Normal)<.8f)return false;
             // Parallel sheets in the same mesh can have identical normals.
             // A strip that met a different plane needs its own original contact.
-            if(Mathf.Abs(Vector3.Dot(side.Point-before.Point,before.Normal))>.0001f &&
-               !(side.Triangle>=0 && direction.y>.99999f && OriginalTriangle(obstacle,side.Triangle)))return false;
+            if(Mathf.Abs(Vector3.Dot(side.Point-before.Point,before.Normal))>.0001f){
+                bool sameSupport=side.Triangle>=0 && direction.y>.99999f && OriginalTriangle(obstacle,side.Triangle);
+                bool existingLowerSupport=!sameSupport && checkedConcaveMesh &&
+                    Vector3.Dot(side.Point-start,side.Normal)<RadiusOn(ext,q,side.Normal)-.0005f &&
+                    Vector3.Dot(hullRef-side.Point,side.Normal)>0f &&
+                    OverlapsObstacle(obstacle,start,ext,q);
+                if(!sameSupport && !existingLowerSupport)return false;
+            }
         }
         return true;
+    }
+
+    static bool TryFlipBackface(Collider obstacle,Vector3 direction,Surface before,Vector3 start,Vector3 ext,Quaternion q,Vector3 hullRef,ref Surface side)
+    {
+        var frontNormal=-side.Normal;
+        bool coplanarOrLower=Vector3.Dot(direction,frontNormal)>0f &&
+            Vector3.Dot(frontNormal,before.Normal)>=.8f &&
+            (Mathf.Abs(Vector3.Dot(side.Point-before.Point,before.Normal))<=.03f ||
+             (Vector3.Dot(side.Point-start,frontNormal)<RadiusOn(ext,q,frontNormal)-.0005f &&
+              Vector3.Dot(hullRef-side.Point,frontNormal)>0f &&
+              OverlapsObstacle(obstacle,start,ext,q)));
+        if(!coplanarOrLower)return false;
+        if(obstacle.Raycast(new Ray(side.Point-before.Normal*.04f,before.Normal),out var upCeil,.08f) &&
+           Vector3.Dot(direction,upCeil.normal)<-.05f)return false;
+        side=side with { Normal=frontNormal };
+        return true;
+    }
+
+    static bool IsBelowOrTouchingUprightTerrain(Collider obstacle,Vector3 mid,Vector3 ext,Quaternion q)
+    {
+        if(FaceRay(obstacle,mid,ext,q,Vector3.up,out var terrain) && terrain.Normal.y>.01f)return true;
+        // If a lower keel leaf cell sits deeper than ext.y + 8 cm below a sloped
+        // upright heightfield surface, confirm the single-valued terrain surface
+        // lies above the cell bottom before allowing pure +Y separation.
+        float reach=RadiusOn(ext,q,Vector3.up)+.08f;
+        var from=mid+Vector3.up*(reach+12f);
+        return obstacle.Raycast(new Ray(from,Vector3.down),out var hit,2*reach+12.2f) &&
+            hit.normal.y>.01f && hit.point.y>=mid.y-reach;
     }
 
     static bool ClearCapsuleTranslation(Collider obstacle,Vector3 start,Vector3 end,Vector3 ext,Quaternion q,Vector3 direction,float distance)
@@ -211,14 +500,32 @@ public sealed partial class Mod
         // For a mesh, a different part of the old hull must still supply positive
         // evidence that this is the same already-penetrated support triangle.
         if(stepTranslation.y<=0 || stepTranslation.x!=0 || stepTranslation.z!=0)return false;
-        if(!FaceRay(obstacle,(start+end)*.5f,rejectedExtents,rotation,Vector3.up,out surface) ||
-            surface.Normal.y<.2f || Vector3.Dot(impactOrigin-surface.Point,surface.Normal)<=0)return false;
+        var mid=(start+end)*.5f;
+        var hullRef=SupportReference(mid);
+        if(FaceRay(obstacle,mid,ext+Vector3.up*(stepTranslation.y*.5f),rotation,Vector3.down,out var ceiling) &&
+           ceiling.Normal.y<-.05f)return false;
+        if(!FaceRay(obstacle,mid,rejectedExtents,rotation,Vector3.up,out surface) &&
+           !ProbedSupportAbove(obstacle,mid,ext,rotation,hullRef,out surface))return false;
+        if(surface.Normal.y<.2f || Vector3.Dot(hullRef-surface.Point,surface.Normal)<=0)return false;
         // An arbitrary mesh may also contain a bridge or another floor.
         // Require this very triangle to intersect the hull at its old pose.
         if(surface.Triangle<0 || !OriginalTriangle(obstacle,surface.Triangle))return false;
         float oldDepth=RadiusOn(ext,rotation,surface.Normal)-Vector3.Dot(start-surface.Point,surface.Normal);
         surface=surface with { Depth=Mathf.Max(0,oldDepth) };
         return true;
+    }
+
+    static bool ProbedSupportAbove(Collider obstacle,Vector3 mid,Vector3 ext,Quaternion rotation,Vector3 hullRef,out Surface surface)
+    {
+        surface=default;
+        float topY=hullRef.y+.25f;
+        if(topY<=mid.y)return false;
+        float height=topY-mid.y;
+        float halfY=height*.5f;
+        float spanX=RadiusOn(ext,rotation,Vector3.right);
+        float spanZ=RadiusOn(ext,rotation,Vector3.forward);
+        return FaceRay(obstacle,new Vector3(mid.x,mid.y+halfY,mid.z),
+            new Vector3(spanX,Mathf.Max(RadiusOn(ext,rotation,Vector3.up),halfY),spanZ),Quaternion.identity,Vector3.up,out surface);
     }
 
     static bool OriginalTriangle(Collider obstacle,int triangle)
@@ -281,18 +588,43 @@ public sealed partial class Mod
         surface=default;
         if(outward.sqrMagnitude<.9f)return false;
         float reach=RadiusOn(ext,q,outward)+.08f;
+        bool scanAll=requiredTriangle<0 && checkedConcaveMesh;
+        bool found=false;
+        float bestDepth=-1f;
         // A centre ray misses the outermost terrain triangles on a ridge.
-        // Project all eight box corners onto the starting plane as well.
-        for(int i=-1;i<8;i++){
-            var off=i<0 ? Vector3.zero : q*new Vector3((i&1)==0?-ext.x:ext.x,(i&2)==0?-ext.y:ext.y,(i&4)==0?-ext.z:ext.z);
+        // Project all eight box corners and twelve edge midpoints onto the starting plane.
+        for(int i=0;i<faceProbeSigns.Length;i++){
+            var off=q*Vector3.Scale(faceProbeSigns[i],ext);
             var from=centre+off+outward*(reach-Vector3.Dot(off,outward));
             if(!obstacle.Raycast(new Ray(from,-outward),out var hit,2*reach) ||
                Vector3.Dot(hit.normal,outward)<=.001f || !Within(hit.point,centre,ext,q,requiredTriangle>=0?.00001f:.003f) ||
                (requiredTriangle>=0 && hit.triangleIndex!=requiredTriangle))continue;
-            float depth=RadiusOn(ext,q,hit.normal)-Vector3.Dot(centre-hit.point,hit.normal);
-            surface=new(hit.point,hit.normal,Mathf.Max(0,depth),hit.triangleIndex);return true;
+            float depth=Mathf.Max(0,RadiusOn(ext,q,hit.normal)-Vector3.Dot(centre-hit.point,hit.normal));
+            if(!scanAll){surface=new(hit.point,hit.normal,depth,hit.triangleIndex);return true;}
+            if(!found || depth>bestDepth){bestDepth=depth;surface=new(hit.point,hit.normal,depth,hit.triangleIndex);found=true;}
         }
-        return false;
+        // For tilted thin OBBs intersecting non-convex zero-thickness sheets, vertical probes between {-1,0,+1} can step over
+        // the intersection line; shooting along OBB edges finds every edge-piercing triangle with zero spacing blind spots.
+        if(checkedConcaveMesh){
+            for(int i=0;i<boxEdgeRays.Length;i++){
+                var e=boxEdgeRays[i];
+                var axisDir=q*e.Dir;
+                float proj=Vector3.Dot(axisDir,outward);
+                if(Mathf.Abs(proj)<=1e-4f)continue;
+                float edgeLen=2f*ext[e.Axis];
+                if(edgeLen<=1e-5f)continue;
+                var startSign=proj>0f ? e.End+e.Dir*2f : e.End;
+                var rayDir=proj>0f ? -axisDir : axisDir;
+                var from=centre+q*Vector3.Scale(startSign,ext)-rayDir*.001f;
+                if(!obstacle.Raycast(new Ray(from,rayDir),out var hit,edgeLen+.002f) ||
+                   Vector3.Dot(hit.normal,outward)<=.001f || !Within(hit.point,centre,ext,q,requiredTriangle>=0?.00001f:.003f) ||
+                   (requiredTriangle>=0 && hit.triangleIndex!=requiredTriangle))continue;
+                float depth=Mathf.Max(0,RadiusOn(ext,q,hit.normal)-Vector3.Dot(centre-hit.point,hit.normal));
+                if(!scanAll){surface=new(hit.point,hit.normal,depth,hit.triangleIndex);return true;}
+                if(!found || depth>bestDepth){bestDepth=depth;surface=new(hit.point,hit.normal,depth,hit.triangleIndex);found=true;}
+            }
+        }
+        return found;
     }
 
     static bool CastContact(Collider obstacle,Vector3 start,Vector3 ext,Quaternion q,Vector3 dir,float distance,out Surface surface,bool anyHit=false)

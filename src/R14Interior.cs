@@ -137,7 +137,9 @@ internal static class R14Interior
     }
     internal static void FitStructure(Transform root,Transform door,Action<Collider> register,R4Materials hullFinishes)
     {
-        foreach(var p in Art.Value.Fixed)FitParts(p.Door?door:root,p.Parts,p.Solid || p.Name.StartsWith("门套 · "),register,hullFinishes);
+        foreach(var p in Art.Value.Fixed)FitParts(p.Door?door:root,p.Parts,
+            p.Solid || p.Name.StartsWith("门套 · ",StringComparison.Ordinal) || p.Name=="卫浴 · 镜后原版住宅壁纸",
+            register,hullFinishes);
     }
     internal static void PrepareHull(AssetData data)=>R14Hull.Fit(data,Art.Value,R4CabinFixtures.OmittedFaces);
 }

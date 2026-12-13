@@ -12,6 +12,38 @@ internal static partial class R14Furnishing
 {
     const string Marker="TTAirship.R14.";
     static readonly Dictionary<string,GameObject> prefabs=new(StringComparer.Ordinal);
+    static readonly Dictionary<int,Bounds> wallLocalBoundsCache=new();
+    internal static bool TryGetCustomWallMount(GameObject root,out Vector3 localOutward,out float yawOffset,out Bounds localBounds)
+    {
+        localOutward=Vector3.forward;yawOffset=0f;localBounds=default;
+        if(root==null)return false;
+        int id=LayoutId(root);
+        if(id<=0 || !R14Interior.HasLayout(id))return false;
+        var item=R14Interior.Get(id);
+        if(!item.Wall || item.Native)return false;
+        if(!wallLocalBoundsCache.TryGetValue(id,out localBounds)){
+            bool hasBounds=false;
+            var art=R14Interior.Art.Value;
+            foreach(var partId in item.Parts){
+                if(!art.Meshes.TryGetValue(partId,out var part))continue;
+                var verts=part.Vertices;
+                for(int i=0;i+2<verts.Length;i+=3){
+                    var pt=new Vector3(verts[i],verts[i+1],verts[i+2]);
+                    if(!hasBounds){localBounds=new Bounds(pt,Vector3.zero);hasBounds=true;}
+                    else localBounds.Encapsulate(pt);
+                }
+            }
+            if(!hasBounds)return false;
+            wallLocalBoundsCache[id]=localBounds;
+        }
+        (localOutward,yawOffset)=id switch {
+            103=>(Vector3.left,90f),
+            87=>(Vector3.right,-90f),
+            82=>(Vector3.back,180f),
+            _=>(Vector3.forward,0f)
+        };
+        return true;
+    }
     // This base-game decoration supplies the native panel and inventory defaults.
     const string DecorationDefaultsAddress="75889da1c099f5f418de4621876bde66";
     const string FlatTelevision="OBJ_Television_Prefab";
@@ -204,7 +236,7 @@ internal static partial class R14Furnishing
             return;
         }
         var size=go.GetComponentInChildren<Renderer>()?.bounds.size??Vector3.one;
-        SetupDecoration(go,address,item==null?name:R14FurnitureNames.Key(interiorId),size,false,item?.Native??true);
+        SetupDecoration(go,address,item==null?name:R14FurnitureNames.Key(interiorId),size,item?.Wall??false,item?.Native??true);
         EnableFurnitureInteraction(go);
     }
     static void SetDecorationName(DecorationItem deco,string displayKey,bool native)
@@ -439,6 +471,9 @@ public sealed partial class Mod
         int count=wholeCabin?pendingInterior.Count:Math.Min(6,pendingInterior.Count);
         var mountedBatch=new List<DeckItem>(count);
         double deadline=Time.realtimeSinceStartupAsDouble+.002;
+        bool outerShadowDefer=deferShadowPurge;
+        deferShadowPurge=true;
+        try{
         for(int n=0;n<count && pendingInterior.Peek().ReadyAt<=Time.unscaledTime;n++){
             var (id,attempts,_)=pendingInterior.Peek();
             if(restoredSlots?.Contains(id)==true){pendingInterior.Dequeue();continue;}
@@ -471,6 +506,10 @@ public sealed partial class Mod
             pendingInterior.Dequeue();
             if(mounted!=null){mounted.Surface=vessel.HullSupport;mountedBatch.Add(mounted);}
             if(!wholeCabin && Time.realtimeSinceStartupAsDouble>=deadline)break;
+        }
+        }finally{
+            deferShadowPurge=outerShadowDefer;
+            if(!outerShadowDefer)FlushShadowPurge();
         }
         if(pendingInterior.Count==0 && deferredInterior.Count==0)MelonLoader.MelonLogger.Msg("R14 initial furnishings installed.");
         if(mountedBatch.Count==0)return;

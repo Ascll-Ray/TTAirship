@@ -128,6 +128,7 @@ public sealed partial class Mod
         var hull=StandbyHull(slot,state.Vessel==null || state.Vessel.InteriorVersion==14);
         hull.Sound.Prepare(hull);
         _=hull.TailWind;
+        _=hull.ChimneySteam;
         R4CabinShape.Prepare(hull.Data);
         R14Furnishing.PrepareCabin(hull,state.Vessel);
     }
@@ -293,7 +294,7 @@ public sealed partial class Mod
             state.Plant.StopForSignalLanding();
         ship=plan.Hull;voyage.Park(scene,state);state.SuppressedAirways=null;
         voyage.SignalIssued=voyage.SignalUsed=true;signalDescent=plan;signalElapsed=0;
-        controls.Stop();cockpit.Release();
+        controls.Stop();cockpit.Release();chimneySteam?.Clear();
         ladderDown=state.LadderDown;ladderPosition=0;actualAirspeed=actualVertical=actualTurn=0;
         ship.SetRig("boarding.ladder",0);ship.UpdateRig();
         ship.Root.transform.SetPositionAndRotation(plan.Start,plan.Facing);ship.Root.SetActive(true);
