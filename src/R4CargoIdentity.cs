@@ -173,7 +173,7 @@ internal static class R4CargoIdentity
         // PlaceableInfo is an IL2CPP value type represented by a managed class.
         // The generic out wrapper reserves one pointer for its handle AND state.
         // The indexer returns the complete boxed value.
-        return registry!=null && registry.ContainsKey(id)?registry[id].m_Handle:null;
+        return registry!=null && registry.ContainsKey(id)?registry[id]?.m_Handle:null;
     }
 
     internal static GameObject? TryFindSaved(R4CargoKey key)

@@ -121,6 +121,85 @@ internal sealed partial class R4CargoPayload
         } finally {ancestors.Remove(root.GetInstanceID());}
     }
 
+    internal static string EffectivePlaceableAddress(R4CargoPayload? payload)
+    {
+        if(payload==null)return "";
+        if(!string.IsNullOrEmpty(payload.Address))return payload.Address;
+        if(!string.IsNullOrEmpty(payload.Body)){
+            try{return Utils.DeserializeObject<PlaceableSaveData>(payload.Body)?.m_Addressable?.AssetGUID??"";}
+            catch{return "";}
+        }
+        return "";
+    }
+
+    internal static bool HasStoredCargoContents(R4CargoPayload? payload)
+    {
+        if(payload==null)return true;
+        if(!string.IsNullOrEmpty(payload.Body)){
+            try{if(Utils.DeserializeObject<PlaceableSaveData>(payload.Body)?.m_InProgress!=null)return true;}
+            catch{return true;}
+        }
+        foreach(var part in payload.Parts){
+            if(part.Attached!=null || part.Decorations is {Count:>0} || part.Kind=="fire")return true;
+            if(part.Kind=="container"){
+                if(string.IsNullOrEmpty(part.Data))continue;
+                try{
+                    var data=Utils.DeserializeObject<ContainerSaveDataProxy>(part.Data);
+                    if(data==null || data.m_SerializedItems is {Count:>0} ||
+                       data.m_SerializedDecorationItems is {Count:>0} || data.m_GearToInstantiateSerialized is {Count:>0})
+                        return true;
+                }catch{return true;}
+            }else if(part.Kind=="cure"){
+                if(string.IsNullOrEmpty(part.Data))continue;
+                try{
+                    var state=Utils.DeserializeObject<CuringStorageState>(part.Data);
+                    if(state==null || state.m_CuringItems is {Count:>0} || state.m_SaltStorage.m_Units>0)return true;
+                }catch{return true;}
+            }
+        }
+        return false;
+    }
+
+    internal static bool HasCustomPhoto(R4CargoPayload? payload)
+    {
+        if(payload==null)return false;
+        foreach(var part in payload.Parts){
+            if(part.Kind!="photo" || string.IsNullOrEmpty(part.Data))continue;
+            try{if(!string.IsNullOrEmpty(Utils.DeserializeObject<FramedPhotoState>(part.Data)?.m_PhotoID))return true;}
+            catch{}
+        }
+        return false;
+    }
+
+    internal static bool LiveObjectHasStoredContents(GameObject? root)
+    {
+        if(root==null || ContainsWaitingBin(root))return true;
+        try{
+            if(root.GetComponent<Placeable>() is {} pl && pl.Serialize()?.m_InProgress!=null)return true;
+            foreach(var g in root.GetComponentsInChildren<GearItem>(true))if(g!=null && g.gameObject!=root)return true;
+            foreach(var p in root.GetComponentsInChildren<Placeable>(true))if(p!=null && p.gameObject!=root)return true;
+            foreach(var d in root.GetComponentsInChildren<DecorationItem>(true))
+                if(d!=null && d.gameObject!=root && !OwnedComponent(root,d))return true;
+            foreach(var pot in root.GetComponentsInChildren<CookingPotItem>(true))
+                if(pot!=null && OwnedComponent(root,pot) &&
+                   (pot.m_GearItemBeingCooked!=null || !string.IsNullOrEmpty(pot.m_GearItemGUIDFromDeserialize)))return true;
+            foreach(var bin in root.GetComponentsInChildren<Container>(true))
+                if(bin!=null && OwnedComponent(root,bin) &&
+                   (bin.m_Items is {Count:>0} || bin.m_DecorationItems is {Count:>0} || bin.m_GearToInstantiate is {Count:>0}))return true;
+            foreach(var pt in root.GetComponentsInChildren<GearPlacePoint>(true))
+                if(pt!=null && OwnedComponent(root,pt) && pt.GetPlacedGear()!=null)return true;
+            foreach(var cs in root.GetComponentsInChildren<CuringStorage>(true))
+                if(cs!=null && OwnedComponent(root,cs) && cs.enabled &&
+                   (cs.m_State?.m_CuringItems is {Count:>0} || (cs.m_State!=null && cs.m_State.m_SaltStorage.m_Units>0) ||
+                    cs.m_AddedSalt is {Count:>0} || cs.m_NewItems is {Count:>0}))return true;
+            foreach(var fp in root.GetComponentsInChildren<FramedPhoto>(true))
+                if(fp!=null && OwnedComponent(root,fp) && !string.IsNullOrEmpty(fp.m_State?.m_PhotoID))return true;
+            foreach(var f in root.GetComponentsInChildren<Fire>(true))
+                if(f!=null && OwnedComponent(root,f))return true;
+            return false;
+        }catch{return true;}
+    }
+
     static string Required(string? data,string name)=>!string.IsNullOrEmpty(data)?data:
         throw new InvalidDataException("无法序列化或重建艇载物资 "+name);
     static string? NativeJson(Il2Cpp::Il2CppSystem.Object? state)=>state==null?null:Utils.SerializeObject(state);
@@ -272,7 +351,17 @@ internal sealed partial class R4CargoPayload
             ApplyFurniture(go,key,furniture);
             return go;
         }
-        return R4GearCompat.FindOrCreatePlaceable(key.Id,furniture)?.gameObject;
+        Placeable? created;
+        bool prevDeserializing=PlaceableManager.s_IsDeserializing;
+        PlaceableManager.s_IsDeserializing=true;
+        try{
+            created=R4GearCompat.FindOrCreatePlaceable(key.Id,furniture);
+        }finally{
+            PlaceableManager.s_IsDeserializing=prevDeserializing;
+        }
+        if(created==null)return null;
+        CompletePlaceableRegistration(created,key.Id,furniture.m_ActiveSelf);
+        return created.gameObject;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -301,13 +390,57 @@ internal sealed partial class R4CargoPayload
         var handle=new AssetReference(Required(address,"装饰预制件")).InstantiateAsync(pos,rot,null);
         return handle.WaitForCompletion()??throw new InvalidDataException("无法实例化 "+address);
     }
+    static void RemoveStrayPlaceableHandles(Placeable p,string keepId)
+    {
+        var registry=PlaceableManager.s_Placeables;
+        if(registry==null)return;
+        List<string>? stale=null;
+        foreach(var k in registry.Keys){
+            if(string.IsNullOrEmpty(k) || k==keepId)continue;
+            if(registry[k]?.m_Handle==p)(stale??=new()).Add(k);
+        }
+        if(stale!=null)foreach(var k in stale)registry.Remove(k);
+    }
+
+    internal static void PurgePlaceableRegistration(Placeable p,string targetId)
+    {
+        var registry=PlaceableManager.s_Placeables;
+        if(!string.IsNullOrEmpty(p.m_Guid) && p.m_Guid!=targetId){
+            string tempGuid=p.m_Guid;
+            if(registry!=null && registry.ContainsKey(tempGuid) && registry[tempGuid]?.m_Handle==p)
+                registry.Remove(tempGuid);
+            p.m_Guid="";
+        }
+        RemoveStrayPlaceableHandles(p,targetId);
+    }
+
+    internal static void CompletePlaceableRegistration(Placeable p,string targetId,bool active)
+    {
+        RemoveStrayPlaceableHandles(p,targetId);
+        p.m_Invalidated=false;
+        p.m_Guid=targetId;
+        if(ObjectGuid.MaybeGetGuidFromGameObject(p.gameObject)!=targetId)
+            ObjectGuid.MaybeAttachObjectGuidAddOrReplace(p.gameObject,targetId);
+        var registry=PlaceableManager.s_Placeables;
+        if(registry!=null && registry.ContainsKey(targetId)){
+            var info=registry[targetId];
+            if(info==null || info.m_Handle!=p || (info.m_State!=PlacementState.Active && info.m_State!=PlacementState.Inactive))
+                registry.Remove(targetId);
+        }
+        if(PlaceableManager.GetPlacementState(p)==PlacementState.Unregistered){
+            PlaceableManager.Add(p);
+            if(!active)PlaceableManager.SetActive(p,false);
+        }else{
+            PlaceableManager.SetActive(p,active);
+        }
+    }
+
     static void ApplyFurniture(GameObject go,R4CargoKey key,PlaceableSaveData data)
     {
         var p=go.GetComponent<Placeable>()??throw new InvalidDataException("家具预制件缺少 Placeable "+key.Name);
-        if(!string.IsNullOrEmpty(p.m_Guid)&&p.m_Guid!=key.Id)PlaceableManager.Remove(p);
+        PurgePlaceableRegistration(p,key.Id);
         p.m_Invalidated=false;R4GearCompat.DeserializePlaceable(p,key.Id,data);
-        if(PlaceableManager.GetPlacementState(p)==PlacementState.Unregistered)PlaceableManager.Add(p);
-        PlaceableManager.SetActive(p,data.m_ActiveSelf);
+        CompletePlaceableRegistration(p,key.Id,data.m_ActiveSelf);
     }
 
     internal void ApplyToExisting(GameObject root,R4CargoKey key,Vector3 pos,Quaternion rot,GearPlacePoint? socket=null)

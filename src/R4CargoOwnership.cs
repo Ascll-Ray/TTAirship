@@ -464,11 +464,38 @@ public sealed partial class Mod
         if(__0 || __result==null || !cargoSaveAuthoritative)return;
         observedSaveMasks|=CargoSaveMasks.Placements;
         var ids=new HashSet<string>(StringComparer.Ordinal);
-        foreach(var root in ShipSaveRoots())foreach(var p in root.GetComponentsInChildren<Placeable>(true))
-            if(p!=null && R4CargoPayload.OwnedComponent(root,p) && !string.IsNullOrEmpty(p.m_Guid))ids.Add(p.m_Guid);
+        var inactiveOwnedIds=new HashSet<string>(StringComparer.Ordinal);
+        var hiddenIds=new HashSet<int>();
+        foreach(var h in hiddenCargo.Values)if(h!=null)hiddenIds.Add(h.GetInstanceID());
+        var handles=new HashSet<int>();
+        foreach(var root in ShipSaveRoots()){
+            bool hidden=hiddenIds.Contains(root.GetInstanceID());
+            foreach(var p in root.GetComponentsInChildren<Placeable>(true)){
+                if(p==null || !R4CargoPayload.OwnedComponent(root,p))continue;
+                handles.Add(p.GetInstanceID());
+                if(!string.IsNullOrEmpty(p.m_Guid)){
+                    ids.Add(p.m_Guid);
+                    if(!hidden)inactiveOwnedIds.Add(p.m_Guid);
+                }
+            }
+        }
+        if(handles.Count>0 && PlaceableManager.s_Placeables is {} registry){
+            List<string>? stray=null;
+            foreach(var key in registry.Keys){
+                if(string.IsNullOrEmpty(key))continue;
+                var h=registry[key]?.m_Handle;
+                if(h==null || !handles.Contains(h.GetInstanceID()))continue;
+                ids.Add(key);
+                if(!hiddenIds.Contains(h.gameObject.GetInstanceID()))inactiveOwnedIds.Add(key);
+                if(!string.IsNullOrEmpty(h.m_Guid) && key!=h.m_Guid)(stray??=new()).Add(key);
+            }
+            if(stray!=null)foreach(var key in stray)registry.Remove(key);
+        }
         for(int i=__result.Count-1;i>=0;i--){
             var row=__result[i];
-            if(row!=null && row.m_State==PlacementState.Active && ids.Contains(row.m_Guid))
+            if(row==null)continue;
+            if((row.m_State==PlacementState.Active && ids.Contains(row.m_Guid)) ||
+               (row.m_State==PlacementState.Inactive && inactiveOwnedIds.Contains(row.m_Guid)))
                 __result.RemoveAt(i);
         }
     }

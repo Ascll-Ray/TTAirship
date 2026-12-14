@@ -516,9 +516,133 @@ public sealed partial class Mod
         return result.Where(i=>!sockets.Contains(CargoToken(i.Key))).ToArray();
     }
 
+    internal static bool AreStackedPlaceableClones(R4CargoPose? a,R4CargoPose? b)
+    {
+        if(a==null || b==null || ReferenceEquals(a,b) || !a.Valid || !b.Valid)return false;
+        if(a.Key.InteriorId!=0 || b.Key.InteriorId!=0 || a.Key.Kind!="placeable" || b.Key.Kind!="placeable")return false;
+        if(string.IsNullOrEmpty(a.Key.Name) || a.Key.Name!=b.Key.Name)return false;
+        if(a.Payload==null || b.Payload==null || a.PreferNative || b.PreferNative || a.NativeRegion!=null || b.NativeRegion!=null)return false;
+        if((a.Payload.ScPlus==null)!=(b.Payload.ScPlus==null))return false;
+        if(a.Payload.ScPlus!=null && a.Payload.ScPlus.Name!=b.Payload.ScPlus!.Name)return false;
+        string addrA=R4CargoPayload.EffectivePlaceableAddress(a.Payload),addrB=R4CargoPayload.EffectivePlaceableAddress(b.Payload);
+        if(!string.Equals(addrA,addrB,StringComparison.Ordinal))return false;
+        if((V(a.Position)-V(b.Position)).sqrMagnitude>.005f*.005f)return false;
+        if(Quaternion.Angle(CargoRotation(a.Rotation),CargoRotation(b.Rotation))>.5f)return false;
+        return a.Payload.Scale is {Length:3} && b.Payload.Scale is {Length:3} &&
+            (V(a.Payload.Scale)-V(b.Payload.Scale)).sqrMagnitude<=.005f*.005f;
+    }
+
+    internal static List<R4CargoPose> DeduplicateStackedPlaceableRows(IList<R4CargoPose> source,
+        Func<R4CargoPayload?,bool> hasContents,Func<R4CargoPayload?,bool> hasPhoto,out List<R4CargoPose> dropped)
+    {
+        dropped=new();
+        var rows=source.Where(x=>x!=null && x.Valid).ToList();
+        int RowPriority(R4CargoPose r)=>r.Payload==null?0:1+(hasContents(r.Payload)?4:0)+(hasPhoto(r.Payload)?2:0);
+        var seenIds=new Dictionary<string,int>(StringComparer.Ordinal);
+        for(int i=0;i<rows.Count;i++){
+            var r=rows[i];
+            var id=r.Key.Id;
+            if(string.IsNullOrEmpty(id) || r.Key.InteriorId!=0 || r.Key.Kind!="placeable" || r.PreferNative || r.NativeRegion!=null)continue;
+            string token=r.Key.Kind+"/"+id;
+            if(seenIds.TryGetValue(token,out int prevIdx)){
+                if(RowPriority(rows[i])>RowPriority(rows[prevIdx])){
+                    dropped.Add(rows[prevIdx]);
+                    rows[prevIdx]=rows[i];
+                }else{
+                    dropped.Add(rows[i]);
+                }
+                rows.RemoveAt(i--);
+            }else{
+                seenIds[token]=i;
+            }
+        }
+        var visited=new bool[rows.Count];
+        var keep=Enumerable.Repeat(true,rows.Count).ToArray();
+        var remap=new Dictionary<string,(R4CargoKey Key,float[] Position)>(StringComparer.Ordinal);
+        for(int i=0;i<rows.Count;i++){
+            if(visited[i])continue;
+            var seed=rows[i];
+            if(seed.Key.InteriorId!=0 || seed.Key.Kind!="placeable" || seed.Payload==null || seed.PreferNative || seed.NativeRegion!=null)continue;
+            var cluster=new List<int>{i};
+            visited[i]=true;
+            for(int j=i+1;j<rows.Count;j++){
+                if(!visited[j] && AreStackedPlaceableClones(seed,rows[j])){
+                    visited[j]=true;
+                    cluster.Add(j);
+                }
+            }
+            if(cluster.Count<2)continue;
+            int firstKeep=-1;
+            foreach(int idx in cluster){
+                bool full=hasContents(rows[idx].Payload);
+                keep[idx]=full;
+                if(full && firstKeep<0)firstKeep=idx;
+            }
+            if(firstKeep<0){
+                foreach(int idx in cluster){
+                    bool photo=hasPhoto(rows[idx].Payload);
+                    keep[idx]=photo;
+                    if(photo && firstKeep<0)firstKeep=idx;
+                }
+                if(firstKeep<0){
+                    firstKeep=cluster[0];
+                    keep[firstKeep]=true;
+                }
+            }
+            var keeper=rows[firstKeep];
+            foreach(int idx in cluster){
+                if(keep[idx])continue;
+                dropped.Add(rows[idx]);
+                if(!string.IsNullOrEmpty(rows[idx].Key.Id))
+                    remap[rows[idx].Key.Id]=(keeper.Key,keeper.Position);
+            }
+        }
+        var kept=new List<R4CargoPose>(rows.Count);
+        for(int i=0;i<rows.Count;i++)if(keep[i])kept.Add(rows[i]);
+        if(remap.Count>0){
+            foreach(var row in kept){
+                if(row.SupportKey is {Kind:"placeable"} sup && !string.IsNullOrEmpty(sup.Id) && remap.TryGetValue(sup.Id,out var target)){
+                    row.SupportKey=target.Key.Copy();
+                    row.SupportPosition=target.Position.ToArray();
+                }
+            }
+        }
+        return kept;
+    }
+
+    static void RetireLeakedPlaceableClone(GameObject root)
+    {
+        if(root.GetComponent<Il2CppTLD.Placement.Placeable>() is {} p){
+            Il2CppTLD.Placement.PlaceableManager.Remove(p);
+            p.m_Invalidated=true;
+        }
+        root.SetActive(false);
+        UnityEngine.Object.Destroy(root);
+    }
+
+    static void DeduplicateStackedPlaceableCargo(SavedShip state)
+    {
+        if(state.Cargo==null || state.Cargo.Length<2)return;
+        var kept=DeduplicateStackedPlaceableRows(state.Cargo,R4CargoPayload.HasStoredCargoContents,R4CargoPayload.HasCustomPhoto,out var dropped);
+        if(dropped.Count==0)return;
+        state.Cargo=kept.ToArray();
+        var keptTokens=new HashSet<string>(kept.Select(k=>CargoToken(k.Key)),StringComparer.Ordinal);
+        foreach(var row in dropped){
+            if(keptTokens.Contains(CargoToken(row.Key)))continue;
+            ReleaseCargoClaim(row.Key);
+            if(row.Key.Kind=="placeable" && !string.IsNullOrEmpty(row.Key.Id) &&
+               R4CargoIdentity.RegisteredFurniture(row.Key.Id)?.gameObject is {} liveGhost &&
+               !deckItems.ContainsKey(liveGhost.GetInstanceID()) && !CargoIsStored(liveGhost) &&
+               !CargoInPlayerUse(liveGhost) && !R4CargoPayload.LiveObjectHasStoredContents(liveGhost))
+                RetireLeakedPlaceableClone(liveGhost);
+        }
+        MelonLoader.MelonLogger.Msg($"[TTAirship] 已自动清理 {dropped.Count} 件原地重叠的空复制家具。");
+    }
+
     static void LoadCargo(SavedShip state)
     {
         legacyRecovery=null;
+        DeduplicateStackedPlaceableCargo(state);
         missingCargo.AddRange((state.Cargo??Array.Empty<R4CargoPose>()).Where(x=>x!=null&&x.Valid));
         foreach(var row in missingCargo)row.Retry=new();
         // From here, even a partially rebuilt deck can account for every saved row.
@@ -825,11 +949,82 @@ public sealed partial class Mod
         deferShadowPurge=true;
         try{
             foreach(var root in roots.Values.OrderBy(go=>go.transform.position.y))
-                BindSupported(root);
+                if(!TryRetireLeakedNativePlaceableClone(root))BindSupported(root);
         }finally{
             deferShadowPurge=outerShadowDefer;
             if(!outerShadowDefer)FlushShadowPurge();
         }
+    }
+
+    static bool TryRetireLeakedNativePlaceableClone(GameObject root)
+    {
+        if(ship?.Root==null || root==null || !root.activeInHierarchy || deckItems.ContainsKey(root.GetInstanceID()) ||
+           CargoIsStored(root) || CargoInPlayerUse(root))return false;
+        var cand=root.GetComponent<Il2CppTLD.Placement.Placeable>();
+        if(cand==null || cand.m_Invalidated || string.IsNullOrEmpty(cand.m_Guid) || R14Furnishing.LayoutId(root)!=0)return false;
+        string guid=cand.m_Guid;
+        if(deckItems.Values.Any(d=>d.Pose.Key.Kind=="placeable" && d.Pose.Key.Id==guid) ||
+           missingCargo.Any(m=>m.Key.Kind=="placeable" && m.Key.Id==guid))return false;
+        if(R4CargoPayload.LiveObjectHasStoredContents(root))return false;
+
+        string candName=root.name;
+        if(candName.EndsWith("(Clone)",StringComparison.Ordinal))candName=candName[..^7].TrimEnd();
+        if(candName.Length==0)return false;
+        string candAddr=cand.m_Addressable?.AssetGUID??"";
+        var ct=root.transform;
+        Vector3 candPos=ct.position,candScale=ct.localScale;
+        Quaternion candRot=ct.rotation;
+
+        DeckItem? keeperItem=null;
+        R4CargoKey? keeperKey=null;
+        foreach(var item in deckItems.Values){
+            if(item.Root==null || item.Root==root || item.Held || item.Pose.Key.InteriorId!=0 ||
+               item.Pose.Key.Kind!="placeable" || item.Pose.Key.Name!=candName)continue;
+            string addr=R4CargoPayload.EffectivePlaceableAddress(item.Pose.Payload);
+            if(addr.Length==0)addr=item.Root.GetComponent<Il2CppTLD.Placement.Placeable>()?.m_Addressable?.AssetGUID??"";
+            if(candAddr.Length>0 && addr.Length>0 && !string.Equals(candAddr,addr,StringComparison.Ordinal))continue;
+            var kt=item.Root.transform;
+            if((candPos-kt.position).sqrMagnitude<=.015f*.015f && Quaternion.Angle(candRot,kt.rotation)<=1f &&
+               (candScale-kt.localScale).sqrMagnitude<=.005f*.005f){
+                keeperItem=item;keeperKey=item.Pose.Key;break;
+            }
+        }
+        if(keeperKey==null){
+            var hull=ship.Root.transform;
+            foreach(var pose in missingCargo){
+                if(!pose.Valid || pose.Key.InteriorId!=0 || pose.Key.Kind!="placeable" || pose.Key.Name!=candName)continue;
+                string addr=R4CargoPayload.EffectivePlaceableAddress(pose.Payload);
+                if(candAddr.Length>0 && addr.Length>0 && !string.Equals(candAddr,addr,StringComparison.Ordinal))continue;
+                if(pose.Payload?.Scale is {Length:3} s && (candScale-V(s)).sqrMagnitude>.005f*.005f)continue;
+                Vector3 expPos=hull.TransformPoint(V(pose.Position)),lastPos=V(pose.LastWorld);
+                Quaternion expRot=hull.rotation*CargoRotation(pose.Rotation),lastRot=CargoRotation(pose.LastRotation);
+                bool matchesExpected=(candPos-expPos).sqrMagnitude<=.015f*.015f && Quaternion.Angle(candRot,expRot)<=1f;
+                bool matchesLast=(candPos-lastPos).sqrMagnitude<=.015f*.015f && Quaternion.Angle(candRot,lastRot)<=1f;
+                if(matchesExpected || matchesLast){keeperKey=pose.Key;break;}
+            }
+        }
+        if(keeperKey==null)return false;
+
+        foreach(var item in deckItems.Values){
+            if(item.Pose.SupportKey is {Kind:"placeable"} sk && sk.Id==guid){
+                item.Pose.SupportKey=keeperKey.Copy();
+                if(keeperItem!=null){
+                    item.SupportRoot=keeperItem.Root;item.SupportId=keeperItem.Root.GetInstanceID();
+                    item.Pose.SupportPosition=keeperItem.Pose.Position;
+                    checkStandingItems.Add(item.Root.GetInstanceID());
+                }
+            }else if(item.SupportRoot==root && keeperItem!=null){
+                item.SupportRoot=keeperItem.Root;item.SupportId=keeperItem.Root.GetInstanceID();
+                item.Pose.SupportKey=keeperKey.Copy();item.Pose.SupportPosition=keeperItem.Pose.Position;
+                checkStandingItems.Add(item.Root.GetInstanceID());
+            }
+        }
+        foreach(var pose in missingCargo)
+            if(pose.SupportKey is {Kind:"placeable"} sk && sk.Id==guid)pose.SupportKey=keeperKey.Copy();
+
+        RetireLeakedPlaceableClone(root);
+        MelonLoader.MelonLogger.Msg($"[TTAirship] 已自动清理场景残留的空复制家具 {candName}。");
+        return true;
     }
 
     internal static void CarrySettlingCargo(Vector3 oldShipPos,Quaternion oldShipRot,Vector3 nextShipPos,Quaternion nextShipRot)

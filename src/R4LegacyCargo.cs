@@ -171,10 +171,9 @@ internal sealed class R4LegacyCargo
                     var furniture=created.GetComponent<Placeable>();
                     var data=place?.m_Serialized??furniture.Serialize();
                     data.m_Position=pos;data.m_Rotation=rot;data.m_ActiveSelf=true;
-                    if(furniture.m_Guid!=id)PlaceableManager.Remove(furniture);
+                    R4CargoPayload.PurgePlaceableRegistration(furniture,id);
                     R4GearCompat.DeserializePlaceable(furniture,id,data);
-                    if(PlaceableManager.GetPlacementState(furniture)==PlacementState.Unregistered)PlaceableManager.Add(furniture);
-                    PlaceableManager.SetActive(furniture,true);break;
+                    R4CargoPayload.CompletePlaceableRegistration(furniture,id,true);break;
                 case "decoration-box":created.GetComponent<CustomSpawnedItem>().Guid=id;break;
                 default:
                     ObjectGuid.MaybeAttachObjectGuidAddOrReplace(created,id);
