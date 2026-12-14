@@ -27,6 +27,9 @@ public sealed partial class Mod
     static float actualVertical,actualAirspeed,actualTurn,groundHeight;
     static float heatAtLastTick,burnMinutesAtLastTick,nextHeightSample;
     static double lastHours;
+    static float retryDoorAfter,nextTiltBlockNotice,nextDoorBlockNotice;
+    static Vector3 stoppedDoorAt;
+    static Quaternion stoppedDoorRotation;
     static readonly string[] deviceAxes={
         "throttle.l","throttle.r","gear.l","gear.r","yoke.turn","yoke.push_pull","tail.rudder","tail.elevator","thrust.tilt","ballonet.mode",
         "rpm.l","rpm.r","prop.phase.l","prop.phase.r","engine.crank","controls.link","boiler.air","boiler.feed","boiler.supply","boiler.relief",
@@ -49,7 +52,7 @@ public sealed partial class Mod
         searchlights=saved.Searchlights;
         bedroomOpen=saved.BedroomOpen;bathroomOpen=saved.BathroomOpen;
         doorOpen=saved.DoorOpen;ship!.OpenDoor(doorOpen,instant:true);ladderDown=saved.LadderDown;
-        nextLadderGroundProbe=retryBoardingAfter=0;ladderLimit=1;
+        nextLadderGroundProbe=retryBoardingAfter=retryDoorAfter=nextTiltBlockNotice=nextDoorBlockNotice=0;ladderLimit=1;
         bedroomPosition=Mathf.Clamp01(saved.BedroomPosition);bathroomPosition=Mathf.Clamp01(saved.BathroomPosition);
         bedroomDoor=new R4InteriorDoor(ship.Data,"bedroom.door","COL_MOV_BedroomDoor");
         bathroomDoor=new R4InteriorDoor(ship.Data,"bathroom.door","COL_MOV_WashroomDoor");
@@ -206,8 +209,38 @@ public sealed partial class Mod
         bool burning=burnMinutesAtLastTick>0;
         float fireHeat=heatAtLastTick;
         float dt=FlightRunning()?Mathf.Min(.1f,Time.deltaTime):0;
+        if(dt>0){
+            float curTilt=ship.GetRigValue("thrust.tilt");
+            if(plant.Tilt!=curTilt){
+                plant.Tilt=ship.AdvanceTilt(curTilt,plant.Tilt,ClearBox,out bool tiltBlocked);
+                if(tiltBlocked && Time.realtimeSinceStartup>=nextTiltBlockNotice){
+                    nextTiltBlockNotice=Time.realtimeSinceStartup+1.5f;
+                    Notice(L10n.Pick("螺旋桨外侧有障碍物挡住，无法继续倾转。","An obstacle outside is blocking the propellers from tilting further."));
+                }
+            }
+        }
         plant.Advance(0,dt,burning,fireHeat,cockpit.YokeHeld);
-        if(dt>0)ship.AnimateDoor(dt);
+        if(dt>0){
+            if(!doorOpen || ship.ClosingDoor)ship.AnimateDoor(dt);
+            else if(ship.DoorOpenFraction<1f){
+                var hullTransform=ship.Root.transform;
+                bool doorWaiting=Time.realtimeSinceStartup<retryDoorAfter &&
+                    (hullTransform.position-stoppedDoorAt).sqrMagnitude<.01f &&
+                    Quaternion.Angle(hullTransform.rotation,stoppedDoorRotation)<.5f;
+                if(!doorWaiting){
+                    ship.AdvanceDoor(dt,ClearBox,out bool doorBlocked);
+                    if(doorBlocked){
+                        retryDoorAfter=Time.realtimeSinceStartup+1f;
+                        stoppedDoorAt=hullTransform.position;
+                        stoppedDoorRotation=hullTransform.rotation;
+                        if(Time.realtimeSinceStartup>=nextDoorBlockNotice){
+                            nextDoorBlockNotice=Time.realtimeSinceStartup+1.5f;
+                            Notice(L10n.Pick("舱门外侧有障碍物挡住，无法完全推开。","An obstacle outside is blocking the cabin door."));
+                        }
+                    }else retryDoorAfter=0;
+                }
+            }
+        }
         ApplyRig(dt);
         if(audio is {Active:true} && soundInputs.Ready)try{
             bool suspendSound=!InputManager.GetApplicationHasFocus()||uConsole.m_On||modMenuOpen?.GetValue(null) is true;
@@ -244,6 +277,20 @@ public sealed partial class Mod
         if(buttonDisplay.Ready)try{asset.Fixtures.MoveButtons(cockpit.HoldingHorn,searchlights,Time.unscaledDeltaTime);}
         catch(Exception error){buttonDisplay.Failed(error);}
         if(chartDisplay.Ready)try{asset.Navigation.Tick(controls.Seated);}catch(Exception error){chartDisplay.Failed(error);}
+        if(dt>0){
+            float oldRudder=plant.Rudder;
+            float clampedRudder=asset.AdvanceRudder(asset.GetRigValue("tail.rudder"),oldRudder,ClearBox);
+            if(clampedRudder!=oldRudder){
+                if((oldRudder-clampedRudder)*plant.RudderRate>0f)plant.RudderRate=0f;
+                plant.Rudder=clampedRudder;
+            }
+            float oldElevator=plant.Elevator;
+            float clampedElevator=asset.AdvanceElevator(asset.GetRigValue("tail.elevator"),oldElevator,ClearBox);
+            if(clampedElevator!=oldElevator){
+                if((oldElevator-clampedElevator)*plant.ElevatorRate>0f)plant.ElevatorRate=0f;
+                plant.Elevator=clampedElevator;
+            }
+        }
         foreach(var key in deviceAxes)asset.SetRig(key,gauges.Read(key,plant.Read(key),displaySeconds));
         if(dt>0 && (bedroomPosition!=(bedroomOpen?1:0) || bathroomPosition!=(bathroomOpen?1:0))){
             var body=RoomDoorBody();
@@ -290,8 +337,9 @@ public sealed partial class Mod
     }
     static bool SurfaceBelow(Vector3 origin,float distance,out RaycastHit closest,float minNormalY=.4f,bool forClimber=false)
     {
-        int count=Physics.RaycastNonAlloc(origin,Vector3.down,lookHits,distance,AirshipAsset.ObstacleMask,QueryTriggerInteraction.Ignore);
-        var hits=count==lookHits.Length?Physics.RaycastAll(origin,Vector3.down,distance,AirshipAsset.ObstacleMask,QueryTriggerInteraction.Ignore):lookHits;
+        int mask=forClimber ? AirshipAsset.ObstacleMask | (1<<26) : AirshipAsset.ObstacleMask;
+        int count=Physics.RaycastNonAlloc(origin,Vector3.down,lookHits,distance,mask,QueryTriggerInteraction.Ignore);
+        var hits=count==lookHits.Length?Physics.RaycastAll(origin,Vector3.down,distance,mask,QueryTriggerInteraction.Ignore):lookHits;
         if(count==lookHits.Length)count=hits.Length;
         closest=default;float best=float.PositiveInfinity;
         for(int i=0;i<count;i++){
@@ -367,7 +415,7 @@ public sealed partial class Mod
             var p=position+rotation*probe;
             if(SurfaceBelow(p+Vector3.up*.16f,.33f,out _))return true;
         }
-        return false;
+        return HasNearSnowGround(position,rotation);
     }
     static Vector3[] landingProbes=Array.Empty<Vector3>();
     static AssetData? landingProbeData;
@@ -375,11 +423,10 @@ public sealed partial class Mod
     {
         var s=hull??ship!;
         if(ReferenceEquals(landingProbeData,s.Data))return;
-        const string skin="COL_EXT_HullSkin";
-        var origin=V(s.Data.Nodes.First(n=>n.Name==skin).Pivot);
+        var pivots=s.Data.Nodes.ToDictionary(n=>n.Name,n=>V(n.Pivot),StringComparer.Ordinal);
         // Only the bottom of each occupied X/Z cell can touch the ground on approach.
-        landingProbes=s.Data.Blockers.Where(b=>b.Node==skin)
-            .Select(b=>origin+V(b.Center)-Vector3.up*(b.Size[1]*.5f))
+        landingProbes=s.Data.Blockers.Where(b=>b.Node is "COL_EXT_HullSkin" or "COL_EXT_TailFin_Lower")
+            .Select(b=>(pivots.TryGetValue(b.Node,out var p)?p:Vector3.zero)+V(b.Center)-Vector3.up*(b.Size[1]*.5f))
             .Where(v=>v.y<.3f)
             .GroupBy(v=>(Mathf.RoundToInt(v.x/1.1f),Mathf.RoundToInt(v.z/1.1f)))
             .Select(g=>g.OrderBy(v=>v.y).First()).OrderBy(v=>v.y).ToArray();

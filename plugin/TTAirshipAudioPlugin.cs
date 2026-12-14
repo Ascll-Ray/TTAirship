@@ -1,6 +1,6 @@
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(TTAirship.TTAirshipAudioPlugin), "TTAirshipAudio", "1.1.7", "Local integration")]
+[assembly: MelonInfo(typeof(TTAirship.TTAirshipAudioPlugin), "TTAirshipAudio", "1.1.8", "Local integration")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TTAirship;

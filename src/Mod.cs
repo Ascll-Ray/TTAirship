@@ -6,7 +6,7 @@ using System.Reflection;
 using UnityEngine;
 using static TTAirship.AirshipAsset;
 
-[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.7","Local integration")]
+[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.8","Local integration")]
 [assembly:MelonGame("Hinterland","TheLongDark")]
 [assembly:MelonPriority(200)]
 namespace TTAirship;
@@ -172,11 +172,12 @@ public sealed partial class Mod:MelonMod
             TryInstallPeripheral("环境危险与野兽防护","hazard & wildlife shield",InstallHazardShield);
             TryInstallPeripheral("原版长按准星界面","native click-hold crosshair",R4NativeClickHold.Install);
             TryInstallPeripheral("距离场阴影隔离","SDF shadow isolation",InstallSdfShadowGuard);
+            TryInstallPeripheral("舱内物品风干","cabin item curing",R4CabinCuring.Install);
 
             ready=true;
             LoggerInstance.Msg(degradedSubsystems.Count==0
-                ? "Ready. Survival airship signal flare enabled (1.1.7)."
-                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.7).");
+                ? "Ready. Survival airship signal flare enabled (1.1.8)."
+                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.8).");
         } catch(Exception ex){EnterVaultReadOnlyMode(ex);}
     }
     void Patch(Type type,string method,string? prefix,string? postfix)=>PatchCore(type,method,prefix,postfix);

@@ -230,26 +230,89 @@ public sealed partial class Mod
             var hull=previous??StandbyHull(voyageSlot,state.InteriorVersion==14);
             ship=hull;
             float priorLadder=hull.GetRigValue("boarding.ladder");
+            float priorTilt=hull.GetRigValue("thrust.tilt");
+            float priorRudder=hull.GetRigValue("tail.rudder");
+            float priorElevator=hull.GetRigValue("tail.elevator");
+            var priorDoor=hull.CaptureDoorState();
+            var priorPos=hull.Root.transform.position;
+            var priorRot=hull.Root.transform.rotation;
             try{
                 BuildLandingProbes();
-                if(previous==null)hull.OpenDoor(state.DoorOpen,instant:true);
-                hull.SetRig("boarding.ladder",0);hull.UpdateRig();
+                hull.SetRig("boarding.ladder",0);
+                hull.SetRig("thrust.tilt",0);
+                hull.SetRig("tail.rudder",0);
+                hull.SetRig("tail.elevator",0);
+                hull.UpdateRig();
+                hull.OpenDoor(true,instant:true);
                 var feet=Feet();
-                if(!SurfaceBelow(feet+Vector3.up,3f,out var ground)){Notice(L10n.Pick("请站在空旷平地上点燃信号棒。","Stand on open, level ground to light the flare."));return false;}
-                var q=Quaternion.Euler(0,fps!.transform.eulerAngles.y,0);
+                if(!SurfaceBelow(feet+Vector3.up,3f,out var ground,forClimber:true)){Notice(L10n.Pick("请站在空旷平地上点燃信号棒。","Stand on open, level ground to light the flare."));return false;}
+                float baseYaw=fps!.transform.eulerAngles.y;
                 var door=(V(hull.Data.DoorBounds[0])+V(hull.Data.DoorBounds[1]))*.5f;
-                var landing=ground.point+q*(Vector3.right*5-door);
-                landing.y=ground.point.y-landingProbes.Min(v=>v.y)+1.5f;
+                float minProbeY=landingProbes.Min(v=>v.y);
                 var sky=ground.point+Vector3.up*1000;
-                if(!ClearPose(landing,q,Vector3.zero) || !SettleSpawn(ref landing,q,3)){
-                    Notice(L10n.Pick("这里放不下飞艇。请换一块空旷平地，信号棒已保留。","There is no room for the airship here. Try another open, level spot. You still have your flare."));return false;
+                bool anyHullFit=false,foundSpot=false;
+                Vector3 landing=default;
+                Quaternion q=Quaternion.identity;
+                foreach(float yawOffset in new[]{0f,25f,-25f,55f,-55f,90f,-90f,180f}){
+                    hull.SetRig("boarding.ladder",0);
+                    hull.UpdateRig();
+                    hull.OpenDoor(true,instant:true);
+                    var candRot=Quaternion.Euler(0,baseYaw+yawOffset,0);
+                    var cand=ground.point+candRot*(Vector3.right*5-door);
+                    cand.y=ground.point.y-minProbeY+3.6f;
+                    if(!ClearPose(cand,candRot,Vector3.zero) || !SettleSpawn(ref cand,candRot,5.2f))continue;
+                    if(!state.DoorOpen){
+                        hull.OpenDoor(false,instant:true);
+                        if(!ClearPose(cand,candRot,Vector3.zero))continue;
+                    }
+                    anyHullFit=true;
+                    bool groundReach=SurfaceBelow(cand+candRot*new Vector3(-5.91f,.30f,14.245f),3.95f,out _,forClimber:true) || cand.y-ground.point.y<=3.35f;
+                    if(!groundReach)continue;
+                    bool sillLevel=SurfaceBelow(cand+candRot*new Vector3(-5.20f,.45f,14.245f),.85f,out _,forClimber:true);
+                    bool ladderClear=sillLevel;
+                    if(!ladderClear){
+                        hull.OpenDoor(true,instant:true);
+                        hull.Root.transform.SetPositionAndRotation(cand,candRot);
+                        Physics.SyncTransforms();
+                        ladderClear=hull.AdvanceLadder(0,PlatformOut,ClearBox)>=PlatformOut-.001f;
+                        hull.SetRig("boarding.ladder",0);
+                        hull.UpdateRig();
+                    }
+                    if(!ladderClear)continue;
+                    landing=cand;
+                    q=candRot;
+                    foundSpot=true;
+                    break;
+                }
+                if(!foundSpot){
+                    Notice(anyHullFit
+                        ? L10n.Pick("这里地形落差太大或门口受阻，梯子无法展开，信号棒已保留。","The terrain drop or obstacle near the doorway blocks the boarding ladder. You still have your flare.")
+                        : L10n.Pick("这里放不下飞艇。请换一块空旷平地，信号棒已保留。","There is no room for the airship here. Try another open, level spot. You still have your flare."));
+                    return false;
                 }
                 if(previous==null && hull.PreparedFurniture.Count==0)R14Furnishing.PrepareCabin(hull,state);
                 pendingSignal=new(flare,hull,sky,landing,q,state,previous==null);
                 return true;
             }finally{
                 ship=previous;
-                if(previous!=null){hull.SetRig("boarding.ladder",priorLadder);hull.UpdateRig();}
+                if(previous!=null){
+                    hull.Root.transform.SetPositionAndRotation(priorPos,priorRot);
+                    hull.SetRig("boarding.ladder",priorLadder);
+                    hull.SetRig("thrust.tilt",priorTilt);
+                    hull.SetRig("tail.rudder",priorRudder);
+                    hull.SetRig("tail.elevator",priorElevator);
+                    hull.UpdateRig();
+                    hull.RestoreDoorState(priorDoor);
+                    Physics.SyncTransforms();
+                }else{
+                    hull.SetRig("boarding.ladder",0);
+                    hull.SetRig("thrust.tilt",0);
+                    hull.SetRig("tail.rudder",0);
+                    hull.SetRig("tail.elevator",0);
+                    hull.UpdateRig();
+                    hull.OpenDoor(state.DoorOpen,instant:true);
+                    Physics.SyncTransforms();
+                }
             }
         }catch(Exception ex){
             MelonLogger.Error(ex);Notice(L10n.Pick("未能准备飞艇降落，信号棒已保留。","The airship could not land. You still have your flare."));return false;
@@ -296,10 +359,11 @@ public sealed partial class Mod
         voyage.SignalIssued=voyage.SignalUsed=true;signalDescent=plan;signalElapsed=0;
         controls.Stop();cockpit.Release();chimneySteam?.Clear();
         ladderDown=state.LadderDown;ladderPosition=0;actualAirspeed=actualVertical=actualTurn=0;
-        ship.SetRig("boarding.ladder",0);ship.UpdateRig();
+        ship.SetRig("boarding.ladder",0);ship.SetRig("thrust.tilt",0);ship.SetRig("tail.rudder",0);ship.SetRig("tail.elevator",0);ship.UpdateRig();
         ship.Root.transform.SetPositionAndRotation(plan.Start,plan.Facing);ship.Root.SetActive(true);
         if(plan.Initialize){
             maxRadius=ship.MaxRadius;
+            R4CabinShape.Prepare(ship.Data);
             StartInterior(state.InteriorPending??Array.Empty<int>());
             LoadCargo(state);
         }

@@ -188,7 +188,7 @@ public sealed partial class Mod
         scene=GameManager.m_ActiveScene;regionFrame=Time.frameCount;stablePlacementFrames=0;
         EnterCargoRegion(scene);
         R4IronRoad.Reset();
-        airways=R4AirRoutes.From(scene);approachHint="";nextArrivalPosition=null;
+        airways=R4AirRoutes.From(scene);approachHint="";ResetArrivalSearch();
         ClearDeferredGate();
         if(voyage.Passage!=null)return;
         voyage.AdoptMoored(scene);

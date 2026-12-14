@@ -71,13 +71,14 @@ public sealed partial class Mod
 
     static void ToggleBoardingDoor()
     {
-        if(doorOpen && (DoorwayOccupied()||LadderOccupied())){Notice(L10n.Pick("先离开门槛和梯子，再关门。","Clear the doorway and ladder before closing the door."));return;}
+        if(doorOpen && ((ship!.DoorOpenFraction>=.35f && DoorwayOccupied())||LadderOccupied())){Notice(L10n.Pick("先离开门槛和梯子，再关门。","Clear the doorway and ladder before closing the door."));return;}
         SetBoardingDoor(!doorOpen);
     }
     static void SetBoardingDoor(bool open)
     {
         if(open==doorOpen)return;
         doorOpen=open;
+        retryDoorAfter=0;
         ship!.OpenDoor(open);
         audio?.Action("outer_door",open);
         if(!open)SetLadder(false);

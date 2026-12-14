@@ -7,12 +7,12 @@ namespace TTAirship;
 // Static cells share one tree. Cells on the same moving assembly share another.
 internal sealed class R4FlightShape
 {
-    sealed class Branch
+    internal sealed class Branch
     {
         internal Bounds Box;
         internal Branch? Left, Right;
     }
-    sealed class Part
+    internal sealed class Part
     {
         internal readonly Branch Tree;
         internal readonly Transform? Owner;
@@ -23,7 +23,7 @@ internal sealed class R4FlightShape
         internal Part(Branch tree,Transform? owner) => (Tree,Owner)=(tree,owner);
     }
     readonly Part[] parts;
-    readonly Part[] ladderParts;
+    internal readonly Part[] LadderParts, DoorParts, TiltParts, RudderParts, ElevatorParts;
     readonly Transform root;
     internal readonly BoxData[] SpawnBounds;
     Bounds bounds;
@@ -45,6 +45,10 @@ internal sealed class R4FlightShape
         var fixedCells=new List<Bounds>();
         var movable=new List<Part>();
         var ladder=new List<Part>();
+        var door=new List<Part>();
+        var tilt=new List<Part>();
+        var rudder=new List<Part>();
+        var elevator=new List<Part>();
         var ladderNodes=new HashSet<string>(data.ExtraMotions.Where(m=>m.Input=="boarding.ladder").Select(m=>m.Node),StringComparer.Ordinal);
         var movingNodes=new HashSet<string>(data.ExtraMotions.Select(m=>m.Node),StringComparer.Ordinal);
         foreach(var n in definitions.Values){
@@ -73,6 +77,10 @@ internal sealed class R4FlightShape
                 var part=new Part(Build(piece.ToArray(),0,piece.Count),nodes[owner.Key]);
                 movable.Add(part);
                 if(ladderNodes.Contains(member))ladder.Add(part);
+                else if(Offset(definitions[member].DoorPush).sqrMagnitude+Offset(definitions[member].DoorSlide).sqrMagnitude>1e-12f)door.Add(part);
+                else if(member is "ACT_左侧推进器_倾转Y" or "ACT_右侧推进器_倾转Y")tilt.Add(part);
+                else if(member is "R4Tail.RudderUpper" or "R4Tail.RudderLower")rudder.Add(part);
+                else if(member is "R4Tail.ElevatorPort" or "R4Tail.ElevatorStarboard")elevator.Add(part);
             }
             var box=outer!.Value;
             spawn.Add(new BoxData{Node=owner.Key,Center=A(box.center),Size=A(box.size)});
@@ -81,24 +89,31 @@ internal sealed class R4FlightShape
         if(fixedCells.Count==0)throw new InvalidDataException("R4 asset has no fixed flight surface");
         movable.Insert(0,new Part(Build(fixedCells.ToArray(),0,fixedCells.Count),null));
         parts=movable.ToArray();
-        ladderParts=ladder.ToArray();
+        LadderParts=ladder.ToArray();
+        DoorParts=door.ToArray();
+        TiltParts=tilt.ToArray();
+        RudderParts=rudder.ToArray();
+        ElevatorParts=elevator.ToArray();
     }
     internal void Invalidate()=>dirty=true;
-    internal void RecordLadderPose()
+    internal void RecordLadderPose()=>RecordPose(LadderParts);
+    internal bool ClearLadderSweep(Func<Vector3,Vector3,Quaternion,bool> clearBox)=>ClearSweep(LadderParts,clearBox);
+    internal static void RecordPose(Part[] group)
     {
-        foreach(var part in ladderParts){
+        foreach(var part in group){
             part.BeforePosition=part.Owner!.position;
             part.BeforeRotation=part.Owner.rotation;
         }
     }
-    internal bool ClearLadderSweep(Func<Vector3,Vector3,Quaternion,bool> clearBox)
+    internal static bool ClearSweep(Part[] group,Func<Vector3,Vector3,Quaternion,bool> clearBox)
     {
-        foreach(var part in ladderParts){
+        foreach(var part in group){
             var t=part.Owner!;
             var delta=t.position-part.BeforePosition;
             var rotation=t.rotation;
-            float angle=Quaternion.Angle(part.BeforeRotation,rotation)*Mathf.Deg2Rad;
-            if(delta.sqrMagnitude<1e-12f && angle<1e-7f)continue;
+            var dq=Quaternion.Inverse(part.BeforeRotation)*rotation;
+            float angle=2f*Mathf.Atan2(new Vector3(dq.x,dq.y,dq.z).magnitude,Mathf.Abs(dq.w));
+            if(delta.sqrMagnitude<1e-12f && angle<1e-8f)continue;
             var along=Quaternion.Inverse(rotation)*delta;
             var box=part.Tree.Box;
             float radius=box.center.magnitude+box.extents.magnitude;

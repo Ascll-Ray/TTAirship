@@ -52,15 +52,36 @@ public static class FlightKinematics
         // Resolve every alternative from the same start, stopping after one accepted path.
         const float degrees=180f/MathF.PI;
         float pitch=MathF.Asin(Math.Clamp(Vector3.Transform(Vector3.UnitZ,pose.Rotation).Y,-1f,1f))*degrees;
-        if(up!=0){
-            after=default;
-            end=Sweep(pose,ref after,up,0,pitch,dt,radius,sideDragSeconds,clear,out accepted,keepRotation:true);
-            if(accepted>0)return new(end,default,up*accepted,0);
-        }
-        if(horizontal!=default && (up!=0 || yawRate!=0 || pitchTarget!=pitch)){
+        bool hadRotation=yawRate!=0f || MathF.Abs(pitchTarget-pitch)>1e-6f;
+        if(hadRotation && (horizontal!=default || up!=0f)){
             after=horizontal;
-            end=Sweep(pose,ref after,0,0,pitch,dt,radius,sideDragSeconds,clear,out accepted,keepRotation:true);
-            if(accepted>0)return new(end,after.Scale(accepted),0,0);
+            end=Sweep(pose,ref after,up,0,pitch,dt,radius,sideDragSeconds,clear,out accepted,keepRotation:true);
+            if(accepted>0)return new(end,after.Scale(accepted),up*accepted,0);
+        }
+        bool TryUp(out FlightMotion lift){
+            var v=default(HorizontalVelocity);
+            var p=Sweep(pose,ref v,up,0,pitch,dt,radius,sideDragSeconds,clear,out float frac,keepRotation:true);
+            lift=new(p,default,up*frac,0);
+            return frac>0;
+        }
+        bool TryHorizontal(out FlightMotion move){
+            var v=horizontal;
+            var p=Sweep(pose,ref v,0,0,pitch,dt,radius,sideDragSeconds,clear,out float frac,keepRotation:true);
+            move=new(p,v.Scale(frac),0,0);
+            return frac>0;
+        }
+        if(up!=0f && horizontal!=default){
+            if(horizontal.Speed>MathF.Abs(up)){
+                if(TryHorizontal(out var m))return m;
+                if(TryUp(out var u))return u;
+            }else{
+                if(TryUp(out var u))return u;
+                if(TryHorizontal(out var m))return m;
+            }
+        }else if(up!=0f){
+            if(TryUp(out var u))return u;
+        }else if(horizontal!=default){
+            if(TryHorizontal(out var m))return m;
         }
         if(horizontal.Forward!=0 && horizontal.Right!=0){
             // The bow can slide sideways off a wall; a scraping side can still move along it.

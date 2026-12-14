@@ -29,6 +29,7 @@ internal sealed class R4RigDriver
     readonly AirshipRig rig;
     readonly Joint[] joints;
     readonly Joint[] pointers;
+    readonly Joint[] tiltJoints;
     readonly R4Presentation instrumentDisplay=new("仪表指针与液柱");
     bool repaintInstruments;
     readonly NMatrix[] reference;
@@ -81,6 +82,7 @@ internal sealed class R4RigDriver
         }
         joints=driven.ToArray();
         pointers=instruments.ToArray();
+        tiltJoints=driven.Where(j=>rig.Nodes[j.Index].Id is "ACT_左侧推进器_倾转Y" or "ACT_右侧推进器_倾转Y").ToArray();
         // The rotating globe is projected into a shallow dial. A single rigid
         // rotation cannot represent rotation inside its nonuniform parent.
         var ball=transforms[R4RigSpace.ProjectedHorizon];
@@ -236,7 +238,20 @@ internal sealed class R4RigDriver
             repaintInstruments=false;
         }catch(Exception error){repaintInstruments=true;instrumentDisplay.Failed(error);}
     }
-    internal void PoseLadder(float value)=>PoseAuxiliary(auxiliary["boarding.ladder"],value);
+    internal void PoseLadder(float value)
+    {
+        float clamped=Mathf.Clamp01(value);
+        values["boarding.ladder"]=clamped;
+        PoseAuxiliary(auxiliary["boarding.ladder"],clamped);
+    }
+    internal void PoseTilt(float degrees)
+    {
+        rig.Set("thrust.tilt",degrees);
+        rig.Evaluate();
+        foreach(var j in tiltJoints)PoseJoint(j);
+    }
+    internal void PoseRudder(float turn)=>R4Tail.Apply(nodes,turn,values["tail.elevator"]);
+    internal void PoseElevator(float pull)=>R4Tail.Apply(nodes,values["tail.rudder"],pull);
     static void PoseAuxiliary(List<Auxiliary> group,float value)
     {
         float time=Mathf.Clamp01(value);

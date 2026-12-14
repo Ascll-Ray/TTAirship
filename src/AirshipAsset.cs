@@ -171,7 +171,7 @@ internal sealed partial class AirshipAsset : IDisposable
             if(step<=1f/520)break;
             step*=.5f;
         }
-        if(position!=start)flight.Invalidate();
+        if(position!=start){flight.Invalidate();Physics.SyncTransforms();}
         return position;
     }
     internal float GetRigValue(string input) => rig.Value(input);
@@ -504,6 +504,13 @@ internal sealed partial class AirshipAsset : IDisposable
         return vectors;
     }
 
+    internal (float Position,float Target,bool DoorwayEnabled) CaptureDoorState() => (doorPosition,doorTarget,doorwayHit.enabled);
+    internal void RestoreDoorState((float Position,float Target,bool DoorwayEnabled) saved)
+    {
+        doorTarget = saved.Target;
+        doorwayHit.enabled = saved.DoorwayEnabled;
+        SetDoorPosition(saved.Position);
+    }
     internal void OpenDoor(bool open,bool instant=false)
     {
         doorTarget = open ? 1 : 0;
@@ -514,12 +521,107 @@ internal sealed partial class AirshipAsset : IDisposable
     {
         if(doorPosition!=doorTarget && dt>0) SetDoorPosition(Mathf.MoveTowards(doorPosition,doorTarget,dt));
     }
-    void SetDoorPosition(float position)
+    internal void AdvanceDoor(float dt,Func<Vector3,Vector3,Quaternion,bool> clearBox,out bool blocked)
+    {
+        blocked=false;
+        if(doorPosition==doorTarget || dt<=0)return;
+        float target=Mathf.MoveTowards(doorPosition,doorTarget,dt);
+        if(target<=doorPosition){SetDoorPosition(target);return;}
+        float start=doorPosition;
+        R4FlightShape.RecordPose(flight.DoorParts);
+        ApplyDoorNodes(target);
+        if(R4FlightShape.ClearSweep(flight.DoorParts,clearBox)){
+            SetDoorPosition(target);
+            return;
+        }
+        ApplyDoorNodes(start);
+        float position=start;
+        float step=Mathf.Min(1f/64f,target-start);
+        while(position<target){
+            float next=Mathf.MoveTowards(position,target,step);
+            R4FlightShape.RecordPose(flight.DoorParts);
+            ApplyDoorNodes(next);
+            if(R4FlightShape.ClearSweep(flight.DoorParts,clearBox)){position=next;continue;}
+            ApplyDoorNodes(position);
+            if(step<=1f/512f)break;
+            step*=.5f;
+        }
+        SetDoorPosition(position);
+        blocked=position<target-1e-4f;
+    }
+    internal float AdvanceTilt(float start,float target,Func<Vector3,Vector3,Quaternion,bool> clearBox,out bool blocked)
+    {
+        blocked=false;
+        if(target==start)return start;
+        R4FlightShape.RecordPose(flight.TiltParts);
+        rig.PoseTilt(target);
+        if(R4FlightShape.ClearSweep(flight.TiltParts,clearBox)){
+            SetRig("thrust.tilt",target);
+            flight.Invalidate();
+            Physics.SyncTransforms();
+            return target;
+        }
+        rig.PoseTilt(start);
+        float position=start;
+        float step=Mathf.Min(4f,Mathf.Abs(target-start));
+        while(position!=target){
+            float next=Mathf.MoveTowards(position,target,step);
+            R4FlightShape.RecordPose(flight.TiltParts);
+            rig.PoseTilt(next);
+            if(R4FlightShape.ClearSweep(flight.TiltParts,clearBox)){position=next;continue;}
+            rig.PoseTilt(position);
+            if(step<=.125f)break;
+            step*=.5f;
+        }
+        SetRig("thrust.tilt",position);
+        flight.Invalidate();
+        Physics.SyncTransforms();
+        blocked=Mathf.Abs(position-target)>.05f;
+        return position;
+    }
+    internal float AdvanceRudder(float start,float target,Func<Vector3,Vector3,Quaternion,bool> clearBox)
+        => AdvanceTailAxis("tail.rudder",flight.RudderParts,rig.PoseRudder,start,target,clearBox);
+    internal float AdvanceElevator(float start,float target,Func<Vector3,Vector3,Quaternion,bool> clearBox)
+        => AdvanceTailAxis("tail.elevator",flight.ElevatorParts,rig.PoseElevator,start,target,clearBox);
+    float AdvanceTailAxis(string input,R4FlightShape.Part[] group,Action<float> poseAxis,float start,float target,
+        Func<Vector3,Vector3,Quaternion,bool> clearBox)
+    {
+        if(target==start)return start;
+        R4FlightShape.RecordPose(group);
+        poseAxis(target);
+        if(R4FlightShape.ClearSweep(group,clearBox)){
+            SetRig(input,target);
+            flight.Invalidate();
+            Physics.SyncTransforms();
+            return target;
+        }
+        poseAxis(start);
+        float position=start;
+        float step=Mathf.Min(.08f,Mathf.Abs(target-start));
+        while(position!=target){
+            float next=Mathf.MoveTowards(position,target,step);
+            R4FlightShape.RecordPose(group);
+            poseAxis(next);
+            if(R4FlightShape.ClearSweep(group,clearBox)){position=next;continue;}
+            poseAxis(position);
+            if(step<=.005f)break;
+            step*=.5f;
+        }
+        SetRig(input,position);
+        flight.Invalidate();
+        Physics.SyncTransforms();
+        return position;
+    }
+    void ApplyDoorNodes(float position)
     {
         doorPosition = position;
         var push = Mathf.Clamp01(position/DoorPushPhase);
         var slide = DoorSlideFraction;
         foreach(var part in doorNodes) part.Node.localPosition = part.Closed+part.Push*push+part.Slide*slide;
+    }
+    void SetDoorPosition(float position)
+    {
+        ApplyDoorNodes(position);
         flight.Invalidate();
         Physics.SyncTransforms();
     }
