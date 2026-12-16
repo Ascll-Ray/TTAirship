@@ -204,12 +204,13 @@ internal static partial class R14Furnishing
         var parent=hull.Root.transform;
         var initial=saved==null?R14Interior.NewShipItems(AirshipOptions.StarterTools()):saved.InteriorPending??Array.Empty<int>();
         foreach(int id in initial){
-            if(!R14Interior.HasLayout(id))continue;
+            if(!R14Interior.HasLayout(id) || R14Interior.IsRetiredFactoryItem(id))continue;
             var item=R14Interior.Get(id);
             Prepare(id,"",V(item.Position),Quaternion.Euler(0,item.Yaw,0));
         }
         if(saved?.Cargo is {} cargo)foreach(var row in cargo){
-            if(row?.Valid!=true || !R14Interior.HasLayout(row.Key.InteriorId) || row.Payload==null || row.PreferNative || string.IsNullOrEmpty(row.Key.Id))continue;
+            if(row?.Valid!=true || !R14Interior.HasLayout(row.Key.InteriorId) || row.Payload==null || row.PreferNative ||
+               string.IsNullOrEmpty(row.Key.Id) || Mod.IsUntouchedFactoryKettle(row))continue;
             var q=row.Rotation;
             Prepare(row.Key.InteriorId,row.Key.Id,V(row.Position),new Quaternion(q[0],q[1],q[2],q[3]));
         }
@@ -453,6 +454,7 @@ public sealed partial class Mod
         foreach(int id in ids.Distinct().Where(Valid).OrderBy(id=>R14Interior.Get(id).Position[1]))
             pendingInterior.Enqueue((id,0,0));
         static bool Valid(int id){
+            if(R14Interior.IsRetiredFactoryItem(id))return false;
             if(R14Interior.HasLayout(id))return true;
             MelonLoader.MelonLogger.Warning($"跳过没有布局定义的初始内装 {id}。");
             return false;
@@ -466,8 +468,31 @@ public sealed partial class Mod
         var vessel=ship;
         var hull=vessel.Root.transform;
         // An already saved instance owns its inventory, even if an older save also lists its factory slot as pending.
-        var restoredSlots=wholeCabin && missingCargo.Count>0
-            ?missingCargo.Where(p=>p.OriginalMount).Select(p=>p.Key.InteriorId).ToHashSet():null;
+        HashSet<int>? restoredSlots=null;
+        if(wholeCabin && (missingCargo.Count>0 || deckItems.Count>0)){
+            restoredSlots=new HashSet<int>();
+            void CollectRestoredInteriorIds(R4CargoPayload? payload){
+                if(payload==null)return;
+                foreach(var part in payload.Parts){
+                    if(part.Attached is {} att){
+                        if(att.Key.InteriorId>0)restoredSlots.Add(att.Key.InteriorId);
+                        CollectRestoredInteriorIds(att.Item);
+                    }
+                    if(part.Decorations!=null)foreach(var dec in part.Decorations){
+                        if(dec.Key.InteriorId>0)restoredSlots.Add(dec.Key.InteriorId);
+                        CollectRestoredInteriorIds(dec.Item);
+                    }
+                }
+            }
+            foreach(var p in missingCargo){
+                if(p.OriginalMount && p.Key.InteriorId>0)restoredSlots.Add(p.Key.InteriorId);
+                CollectRestoredInteriorIds(p.Payload);
+            }
+            foreach(var d in deckItems.Values){
+                if(d.Pose.OriginalMount && d.Pose.Key.InteriorId>0)restoredSlots.Add(d.Pose.Key.InteriorId);
+                CollectRestoredInteriorIds(d.Pose.Payload);
+            }
+        }
         int count=wholeCabin?pendingInterior.Count:Math.Min(6,pendingInterior.Count);
         var mountedBatch=new List<DeckItem>(count);
         double deadline=Time.realtimeSinceStartupAsDouble+.002;
@@ -523,5 +548,6 @@ public sealed partial class Mod
                 MelonLoader.MelonLogger.Warning($"内装 {mounted.Pose.Key.InteriorId} 沿用船体支撑：{ex.GetBaseException()}");
             }
         }
+        TryAttachUntouchedFactoryPotToStove();
     }
 }

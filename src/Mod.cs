@@ -6,7 +6,7 @@ using System.Reflection;
 using UnityEngine;
 using static TTAirship.AirshipAsset;
 
-[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.9","Local integration")]
+[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.10","Local integration")]
 [assembly:MelonGame("Hinterland","TheLongDark")]
 [assembly:MelonPriority(200)]
 namespace TTAirship;
@@ -176,8 +176,8 @@ public sealed partial class Mod:MelonMod
 
             ready=true;
             LoggerInstance.Msg(degradedSubsystems.Count==0
-                ? "Ready. Survival airship signal flare enabled (1.1.9)."
-                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.9).");
+                ? "Ready. Survival airship signal flare enabled (1.1.10)."
+                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.10).");
         } catch(Exception ex){EnterVaultReadOnlyMode(ex);}
     }
     void Patch(Type type,string method,string? prefix,string? postfix)=>PatchCore(type,method,prefix,postfix);
@@ -284,6 +284,7 @@ public sealed partial class Mod:MelonMod
             if(R4IronRoad.Refresh(scene))airways=R4AirRoutes.From(scene);
             if(HandlePassage())return;
             if(TickSignal())return;
+            CleanupWarmingDummyPots();
             TickRetiredCargo();
             UpdateChartDismiss();
             if(GameManager.GetPlayerManagerComponent().PlayerIsDead()){
@@ -509,11 +510,26 @@ public sealed partial class Mod:MelonMod
         if(flightColliderCache.TryGetValue(id,out var cached) && (cached.Ignorable || frame-cached.Frame<30))
             return cached.Ignorable;
         bool ignorable=R4CargoIdentity.Root(c.gameObject)!=null
+            || c.GetComponentInParent<GearItem>()!=null
             || c.GetComponentInParent<CookingPotItem>()!=null
+            || c.GetComponentInParent<GearPlacePoint>()!=null
+            || c.GetComponentInParent<DecorationItem>()!=null
+            || c.GetComponentInParent<Il2CppTLD.Placement.Placeable>()!=null
             || IsGearInDeckSlot(c.gameObject);
-        if(flightColliderCache.Count>4096)flightColliderCache.Clear();
-        flightColliderCache[id]=(frame,ignorable);
-        return ignorable;
+        bool dynamicCabinProp=!ignorable && (c.GetComponentInParent<BreakDown>()!=null ||
+            (c.GetComponentInParent<Rigidbody>() is {} rb && !rb.isKinematic));
+        if(!dynamicCabinProp){
+            if(flightColliderCache.Count>4096)flightColliderCache.Clear();
+            flightColliderCache[id]=(frame,ignorable);
+        }
+        if(ignorable)return true;
+        if(dynamicCabinProp && ship?.Root!=null){
+            var wb=c.bounds;
+            if(wb.extents.sqrMagnitude<=4f &&
+               R4CabinShape.ContainsCabinCargo(ship.Root.transform.InverseTransformPoint(wb.center)))
+                return true;
+        }
+        return false;
     }
     static bool ExternalFlightObstacle(Collider? c)=>External(c)&&!IsNonObstacleItemCollider(c!);
     static bool ClearBox(Vector3 center,Vector3 extents,Quaternion rotation)

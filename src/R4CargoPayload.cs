@@ -479,7 +479,11 @@ internal sealed partial class R4CargoPayload
         root.SetActive(Active);
         if(key.Kind is "gear" or "decoration"){
             if(ObjectGuid.MaybeGetGuidFromGameObject(root)!=key.Id)ObjectGuid.MaybeAttachObjectGuidAddOrReplace(root,key.Id);
-            if(key.Kind=="gear")root.GetComponent<GearItem>().m_ObjectGuid=root.GetComponent<ObjectGuid>();
+            if(key.Kind=="gear"){
+                var gi=root.GetComponent<GearItem>();
+                gi.m_ObjectGuid=root.GetComponent<ObjectGuid>();
+                if(Active)gi.ToggleColliders(true);
+            }
         }
         ScPlus?.Apply(root);
         // Validate every destination before applying any container contents.
@@ -632,6 +636,7 @@ internal sealed partial class R4CargoPayload
                 if(currentFood.transform.IsChildOf(current.transform)){
                     currentFood.transform.SetParent(null,true);
                     currentFood.gameObject.SetActive(true);
+                    currentFood.ToggleColliders(true);
                 }
                 oldDummy.m_GearItemBeingCooked=null;
             }else if(currentFood!=null && currentFood.transform.IsChildOf(current.transform)){
@@ -655,12 +660,13 @@ internal sealed partial class R4CargoPayload
         if(!go.activeSelf)go.SetActive(true);
         var gearItem=go.GetComponent<GearItem>();
         try {
-            point.PlaceGear(gearItem,true);
             if(slotData.StartsWith("dummy:",StringComparison.Ordinal) && point.m_FireToAttach!=null && point.m_FireToAttach.IsBurning()){
-                if(point.GetPlacedGear()==gearItem && gearItem.m_CookingPotItem==null)
-                    point.UpdateAttachedFire(null,gearItem);
+                gearItem.transform.SetPositionAndRotation(point.transform.position,point.transform.rotation);
+                point.ItemPlaced(null,gearItem);
                 if(point.GetPlacedGear()?.m_CookingPotItem is {} spawnedDummy && spawnedDummy.IsDummyPot())
                     ApplyDummyPotProgress(spawnedDummy,slotData);
+            }else{
+                point.PlaceGear(gearItem,true);
             }
         }
         catch {if(go!=previous)DiscardCreated(go);throw;}

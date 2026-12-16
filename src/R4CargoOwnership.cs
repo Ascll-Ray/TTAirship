@@ -178,7 +178,9 @@ public sealed partial class Mod
     static bool CheckCargoForTravel(SavedShip snapshot,bool commit,out string why,out bool waitForChange)
     {
         why="";waitForChange=true;
-        if(pendingPlacement!=null || settlingCargo.Values.Any(i=>NearCargoDeck(i.Root)) ||
+        bool heldWarming=false;
+        CheckHeldWarmingForTravel(ref heldWarming);
+        if(pendingPlacement!=null || heldWarming || settlingCargo.Values.Any(i=>NearCargoDeck(i.Root)) ||
            looseProps.Values.Any(i=>NearCargoDeck(i.Root)) || deckItems.Values.Any(i=>i.Held) || optionalCargo.Count!=0){
             why=L10n.Pick("正在等艇上物品摆放完成。","Waiting for items aboard the airship to finish being placed.");return false;
         }
@@ -284,7 +286,10 @@ public sealed partial class Mod
     static void RetireNativeCopy(GameObject? root)
     {
         if(root==null || !root.activeInHierarchy || deckItems.ContainsKey(root.GetInstanceID()) ||
-            CargoInPlayerUse(root) || CargoIsStored(root) || R4CargoIdentity.Root(root)!=root)return;
+            IsGearInDeckSlot(root) || CargoInPlayerUse(root) || CargoIsStored(root) || R4CargoIdentity.Root(root)!=root)return;
+        bool warmingTracked=false;
+        CheckWarmingTracked(root,ref warmingTracked);
+        if(warmingTracked)return;
         hiddenCargo[root.GetInstanceID()]=root;
         root.SetActive(false);
     }
@@ -369,6 +374,9 @@ public sealed partial class Mod
             foreach(var obj in CargoContents(item.Root,item.Pose.Payload,visited))yield return obj;
         }
         foreach(var item in hiddenCargo.Values)if(item!=null && !item.activeInHierarchy)yield return item;
+        var extraWarming=new List<GameObject>();
+        CollectWarmingSaveRoots(visited,extraWarming);
+        foreach(var obj in extraWarming)yield return obj;
     }
     static IEnumerable<GameObject> CargoContents(GameObject root,R4CargoPayload payload,HashSet<int> visited)
     {

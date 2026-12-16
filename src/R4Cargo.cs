@@ -73,6 +73,7 @@ public sealed partial class Mod
 
     static readonly Dictionary<int,DeckItem> deckItems=new();
     static readonly HashSet<int> changedSupports=new(),checkStandingItems=new();
+    static readonly HashSet<string> retiredFactoryKettleIds=new(StringComparer.Ordinal);
     static readonly Dictionary<int,(GameObject Root,float Speed,float Checked)> looseProps=new();
     static float supportAuditAt;
     static readonly List<R4CargoPose> missingCargo=new();
@@ -143,7 +144,7 @@ public sealed partial class Mod
         }
         if(!bounded){
             foreach(var r in root.GetComponentsInChildren<Renderer>()){
-                if(r==null || !r.enabled || !r.gameObject.activeInHierarchy || r.bounds.size.sqrMagnitude<=0)continue;
+                if(r==null || !r.enabled || !r.gameObject.activeInHierarchy || r.TryCast<ParticleSystemRenderer>()!=null || r.bounds.size.sqrMagnitude<=0)continue;
                 if(!bounded){bounds=r.bounds;bounded=true;}else bounds.Encapsulate(r.bounds);
             }
         }
@@ -369,6 +370,9 @@ public sealed partial class Mod
             }
             return;
         }
+        bool handedOffToSlot=false;
+        TryHandOffDeckSlotPlacement(root,ref handedOffToSlot);
+        if(handedOffToSlot)return;
         int id=ResetCargoForPlacement(root);
         if(BindSupported(root))return;
         ReleaseConfirmedShoreClaim(root);
@@ -397,6 +401,8 @@ public sealed partial class Mod
         if(hydratingCargo)return;
         var root=R4CargoIdentity.Root(candidate);
         if(root==null)return;
+        ReleaseOwnedSlotGearToDeck(root);
+        ReleaseWarmingByRoot(root);
         int id=root.GetInstanceID();settlingCargo.Remove(id);looseProps.Remove(id);
         if(deckItems.Remove(id,out var item)){
             ReleaseCargoClaim(item.Pose.Key);
@@ -444,6 +450,7 @@ public sealed partial class Mod
     }
     static void CarryDeckItems()
     {
+        PruneNestedDeckItems();
         foreach(var item in deckItems.Values){
             if(item.Root==null || item.Held || !item.Root.activeInHierarchy)continue;
             if(!DeckOwns(item.Root.transform.parent))PositionCargo(item);
@@ -454,13 +461,22 @@ public sealed partial class Mod
             if(DeckOwns(item.Root.transform.parent))CarrySlotContents(item);
             item.LastPosition=item.Root.transform.position;item.LastOrientation=item.Root.transform.rotation;
         }
+        CarryWarmingDummyPots();
         CarryPendingPlacement();
+    }
+
+    static void HandOffNestedStanding(DeckItem item)
+    {
+        if(item.Root!=null && item.Root.GetComponent<Rigidbody>() is {} rb && !rb.isKinematic)rb.isKinematic=true;
+        item.Frozen=null;
+        if(item.Root!=null)ForgetStanding(item.Root.GetInstanceID(),item);
     }
 
     static R4CargoPose[] SnapshotCargo()=>CaptureCargoManifest(false);
     static R4CargoPose[] SnapshotFaultCargo()=>CaptureCargoManifest(true);
     static R4CargoPose[] CaptureCargoManifest(bool frozen)
     {
+        CleanupWarmingDummyPots();
         if(!frozen && ship!=null && scene==GameManager.m_ActiveScene)UpdateChangedSupports(preserveUnloaded:true);
         var result=new List<R4CargoPose>(missingCargo);
         var nestedRoots=deckItems.Values.Where(i=>i.Root!=null).SelectMany(i=>NestedCargoGear(i.Root))
@@ -469,7 +485,7 @@ public sealed partial class Mod
             if(item.Root!=null && nestedRoots.Contains(item.Root.GetInstanceID())){
                 // A previously loose pot or ingredient can enter a native slot
                 // after placement. The parent now positions and serializes it.
-                ForgetStanding(item.Root.GetInstanceID(),item);continue;
+                HandOffNestedStanding(item);continue;
             }
             if(frozen && (item.Root==null || item.Held || CargoInPlayerUse(item.Root) || CargoIsStored(item.Root))){
                 if(item.Root!=null)CargoLifted(item.Root);
@@ -513,6 +529,7 @@ public sealed partial class Mod
             }
         }
         foreach(var row in result)if(row.Payload!=null)CollectNested(row.Payload);
+        AppendWarmingDummyManifest(result,frozen);
         return result.Where(i=>!sockets.Contains(CargoToken(i.Key))).ToArray();
     }
 
@@ -639,9 +656,53 @@ public sealed partial class Mod
         MelonLoader.MelonLogger.Msg($"[TTAirship] 已自动清理 {dropped.Count} 件原地重叠的空复制家具。");
     }
 
+    internal const int RetiredKettleInteriorId=4;
+    static readonly Vector3 retiredKettleFactoryPos=new(3.4700000f,1.2575954f,3.8400002f);
+    static readonly Quaternion retiredKettleFactoryRot=Quaternion.Euler(0f,-162f,0f);
+
+    internal static bool IsUntouchedFactoryKettle(R4CargoPose? row)
+    {
+        if(row==null || !row.Valid || row.Key.InteriorId!=RetiredKettleInteriorId || !row.OriginalMount)return false;
+        if((V(row.Position)-retiredKettleFactoryPos).sqrMagnitude>.035f*.035f)return false;
+        if(Quaternion.Angle(CargoRotation(row.Rotation),retiredKettleFactoryRot)>3f)return false;
+        if(row.Payload?.Parts!=null){
+            foreach(var part in row.Payload.Parts){
+                if(part.Attached!=null || part.Decorations is {Count:>0} || part.Kind is "container" or "cure" or "fire")
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    static void RetireUntouchedFactoryKettleCargo(SavedShip state)
+    {
+        if(state.Cargo==null || state.Cargo.Length==0)return;
+        var kept=new List<R4CargoPose>(state.Cargo.Length);
+        int retired=0;
+        foreach(var row in state.Cargo){
+            bool canRetireInActiveScene=string.IsNullOrEmpty(row.NativeRegion) || row.NativeRegion==scene;
+            if(!canRetireInActiveScene || !IsUntouchedFactoryKettle(row)){
+                kept.Add(row);
+                continue;
+            }
+            retired++;
+            ReleaseCargoClaim(row.Key);
+            if(!string.IsNullOrEmpty(row.Key.Id)){
+                retiredFactoryKettleIds.Add(row.Key.Id);
+                var live=R4CargoIdentity.TryFindSaved(row.Key) ?? R4CargoIdentity.RegisteredFurniture(row.Key.Id)?.gameObject;
+                if(live!=null && !deckItems.ContainsKey(live.GetInstanceID()) && !CargoIsStored(live) && !CargoInPlayerUse(live))
+                    RetireLeakedPlaceableClone(live);
+            }
+        }
+        if(retired==0)return;
+        state.Cargo=kept.ToArray();
+        MelonLoader.MelonLogger.Msg("[TTAirship] 已自动移除炉灶默认装饰水壶，腾出炉眼位置。");
+    }
+
     static void LoadCargo(SavedShip state)
     {
         legacyRecovery=null;
+        RetireUntouchedFactoryKettleCargo(state);
         DeduplicateStackedPlaceableCargo(state);
         missingCargo.AddRange((state.Cargo??Array.Empty<R4CargoPose>()).Where(x=>x!=null&&x.Valid));
         foreach(var row in missingCargo)row.Retry=new();
@@ -770,6 +831,7 @@ public sealed partial class Mod
                 .OrderBy(d=>Depth(d.Root.transform)))PositionCargo(item);
             Physics.SyncTransforms();
             foreach(var item in deckItems.Values.Where(d=>d.Root!=null&&!d.Held&&d.Surface==null))RestoreSupport(item);
+            TryAttachUntouchedFactoryPotToStove();
         }
         if(missingCargo.Count==0)legacyRecovery=null;
         }finally{
@@ -948,8 +1010,15 @@ public sealed partial class Mod
         bool outerShadowDefer=deferShadowPurge;
         deferShadowPurge=true;
         try{
-            foreach(var root in roots.Values.OrderBy(go=>go.transform.position.y))
+            foreach(var root in roots.Values.OrderBy(go=>go.transform.position.y)){
+                if(R14Furnishing.LayoutId(root)==RetiredKettleInteriorId &&
+                   retiredFactoryKettleIds.Contains(R4CargoIdentity.NativeId(root)) &&
+                   !CargoIsStored(root) && !CargoInPlayerUse(root)){
+                    RetireLeakedPlaceableClone(root);
+                    continue;
+                }
                 if(!TryRetireLeakedNativePlaceableClone(root))BindSupported(root);
+            }
         }finally{
             deferShadowPurge=outerShadowDefer;
             if(!outerShadowDefer)FlushShadowPurge();
@@ -1048,6 +1117,7 @@ public sealed partial class Mod
     static void TickCargo()
     {
         FitPendingInterior();
+        CleanupWarmingDummyPots();
         float now=Time.unscaledTime;
         if((missingCargo.Count!=0 || R4CargoPayload.HasWaitingBins) && now>=cargoRetryAt){
             hydratingCargo=true;
@@ -1085,7 +1155,21 @@ public sealed partial class Mod
         looseProps.Clear();changedSupports.Clear();checkStandingItems.Clear();supportAuditAt=0;
         deferShadowPurge=pendingShadowPurge=false;
         flightColliderCache.Clear();
+        retiredFactoryKettleIds.Clear();
+        ClearCargoSlotHooks();
     }
     static partial void ResetCargoPlacement();
     static partial void CarryPendingPlacement();
+    static partial void TryAttachUntouchedFactoryPotToStove();
+    static partial void PruneNestedDeckItems();
+    static partial void ReleaseOwnedSlotGearToDeck(GameObject furnitureRoot);
+    static partial void ClearCargoSlotHooks();
+    static partial void CarryWarmingDummyPots();
+    static partial void CleanupWarmingDummyPots();
+    static partial void ReleaseWarmingByRoot(GameObject root);
+    static partial void CheckWarmingTracked(GameObject root,ref bool tracked);
+    static partial void TryHandOffDeckSlotPlacement(GameObject root,ref bool handedOff);
+    static partial void AppendWarmingDummyManifest(List<R4CargoPose> result,bool frozen);
+    static partial void CollectWarmingSaveRoots(HashSet<int> visited,List<GameObject> output);
+    static partial void CheckHeldWarmingForTravel(ref bool anyHeld);
 }

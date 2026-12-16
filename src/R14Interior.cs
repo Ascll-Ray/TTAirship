@@ -55,9 +55,13 @@ internal static class R14Interior
     internal static Item Get(int id)=>Art.Value.Items[id-1];
     internal static bool HasLayout(int id)=>id>0 && id<=Art.Value.Items.Length &&
         Get(id) is {Position.Length:3} item && item.Id==id;
+    internal const int FactoryStoveId=1;
+    internal const int FactoryPotId=3;
+    internal const int RetiredFactoryKettleId=4;
+    internal static bool IsRetiredFactoryItem(int id)=>id==RetiredFactoryKettleId;
     internal static int[] NewShipItems(int starterTools)
     {
-        return Art.Value.Items.Where(item=>item.Source switch {
+        return Art.Value.Items.Where(item=>!IsRetiredFactoryItem(item.Id) && item.Source switch {
             "gear_woodworkingtools"=>(starterTools&1)!=0,
             "gear_hammer"=>(starterTools&2)!=0,
             "gear_hacksaw"=>(starterTools&4)!=0,

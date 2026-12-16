@@ -9,11 +9,13 @@ public sealed partial class Mod
     // while a click is pending. The ship can move in between those two updates.
     sealed record PlacementAnchor(AirshipAsset Ship,GameObject Root,Collider Surface,
         Vector3 WorldPosition,Quaternion WorldRotation,Vector3 SurfacePosition,Quaternion SurfaceRotation);
+    sealed record PendingSlotPlacement(AirshipAsset Ship,GameObject Root,GearPlacePoint Slot,Quaternion RelativeRotation);
 
     static GameObject? checkingPlacement;
     static RaycastHit? placementHit;
     static PlacementAnchor? placementAnchor;
     static PlacementAnchor? pendingPlacement;
+    static PendingSlotPlacement? pendingSlotPlacement;
     static GameObject? placementCommitted;
     static bool inNativePositionCheck,adjustedWallInCheck;
 
@@ -29,9 +31,11 @@ public sealed partial class Mod
         placementHit=null;
         placementAnchor=null;
         pendingPlacement=null;
+        pendingSlotPlacement=null;
         placementCommitted=null;
         inNativePositionCheck=false;
         adjustedWallInCheck=false;
+        placementOriginSlot=null;
     }
 
     static void CargoBeforePositionCheck(PlayerManager __instance)
@@ -318,6 +322,8 @@ public sealed partial class Mod
         }
         // Last postfix uses the position after PerfectPlacement may have
         // changed it. A raw native hit only counts if it still fits this pose.
+        SyncHeldSlotRiders();
+        Physics.SyncTransforms();
         placementAnchor=FindPlacementAnchor(owner,root,hit,__instance.m_ObjectToPlaceDecorationItem!=null);
     }
 
@@ -386,7 +392,14 @@ public sealed partial class Mod
         var owner=PlacementShip;
         var root=__instance.m_ObjectToPlace;
         if(owner==null || root==null || !root.activeInHierarchy || __instance.m_PendingMeshPlacement || __instance.m_PlacedMesh)return;
-        if(__instance.m_LastGearPlacePoint!=null){placementAnchor=null;return;}
+        if(__instance.m_LastGearPlacePoint is {} slot && slot!=null){
+            placementAnchor=null;
+            pendingSlotPlacement=DeckOwner(slot.transform)!=null
+                ? new(owner,root,slot,Quaternion.Inverse(slot.transform.rotation)*root.transform.rotation)
+                : null;
+            return;
+        }
+        pendingSlotPlacement=null;
         var item=root.transform;
         var anchor=placementAnchor;
         if(anchor==null || !MatchesPlacement(anchor,owner,root) || !SamePlacementPosition(item,anchor)){
@@ -403,6 +416,16 @@ public sealed partial class Mod
 
     static void CargoAfterPlacementAttempt(PlayerManager __instance,PlacementAnchor? __state)
     {
+        if(pendingSlotPlacement is {} psp && __instance.m_PendingMeshPlacement && !__instance.m_PlacedMesh &&
+           __instance.m_ObjectToPlace==psp.Root && psp.Slot!=null && psp.Slot.gameObject.activeInHierarchy &&
+           DeckOwner(psp.Slot.transform)!=null){
+            var relRot=Quaternion.Inverse(psp.Slot.transform.rotation)*psp.Root.transform.rotation;
+            pendingSlotPlacement=psp with {RelativeRotation=relRot};
+            psp.Root.transform.SetPositionAndRotation(psp.Slot.transform.position,psp.Slot.transform.rotation*relRot);
+            SyncCarriedPlacementFollowers(__instance,psp.Root.transform);
+            Physics.SyncTransforms();
+            return;
+        }
         if(__state==null || !__instance.m_PendingMeshPlacement || __instance.m_PlacedMesh ||
             __instance.m_ObjectToPlace!=__state.Root)return;
         var item=__state.Root.transform;
@@ -432,6 +455,19 @@ public sealed partial class Mod
         if(manager?.m_ObjectToPlace!=null)ClearOptionalPlacementContact();
         var owner=PlacementShip;
         if(owner==null || manager==null)return;
+        if(pendingSlotPlacement is {} slotAnchor){
+            var root=slotAnchor.Root;
+            var slot=slotAnchor.Slot;
+            if(root==null || !root.activeInHierarchy || slot==null || !slot.gameObject.activeInHierarchy ||
+               !manager.m_PendingMeshPlacement || manager.m_PlacedMesh || manager.m_ObjectToPlace!=root ||
+               slotAnchor.Ship!=owner || DeckOwner(slot.transform)==null){
+                pendingSlotPlacement=null;
+                return;
+            }
+            root.transform.SetPositionAndRotation(slot.transform.position,slot.transform.rotation*slotAnchor.RelativeRotation);
+            SyncCarriedPlacementFollowers(manager,root.transform);
+            return;
+        }
         if(pendingPlacement is {} anchor){
             var root=anchor.Root;
             if(root==null || !root.activeInHierarchy || !manager.m_PendingMeshPlacement || manager.m_PlacedMesh ||
@@ -462,6 +498,7 @@ public sealed partial class Mod
             manager.m_DecorationItemChain is {Count:>0})
             manager.ApplyObjectPositionToDecorationItemChain();
         FollowOptionalPlacement(primary);
+        SyncHeldSlotRiders();
     }
 
     static bool ApplyPlacementPose(PlacementAnchor anchor,PlayerManager? manager,out Vector3 worldPos,out Quaternion worldRot)
@@ -495,7 +532,22 @@ public sealed partial class Mod
         var root=__instance.m_ObjectToPlace;
         if(owner==null || root==null)return;
         // An explicit original gear socket has its own exact transform.
-        if(__instance.m_LastGearPlacePoint!=null){placementAnchor=pendingPlacement=null;return;}
+        var targetSlot=__instance.m_LastGearPlacePoint!=null
+            ? __instance.m_LastGearPlacePoint
+            : (pendingSlotPlacement is {} psp && psp.Ship==owner && psp.Root==root ? psp.Slot : null);
+        if(targetSlot!=null){
+            placementAnchor=pendingPlacement=null;
+            if(targetSlot.gameObject.activeInHierarchy && DeckOwner(targetSlot.transform)!=null){
+                var rot=pendingSlotPlacement is {} psp2 && psp2.Slot==targetSlot
+                    ? targetSlot.transform.rotation*psp2.RelativeRotation
+                    : root.transform.rotation;
+                root.transform.SetPositionAndRotation(targetSlot.transform.position,rot);
+                if(__instance.m_LastGearPlacePoint==null)__instance.m_LastGearPlacePoint=targetSlot;
+                SyncCarriedPlacementFollowers(__instance,root.transform);
+                Physics.SyncTransforms();
+            }
+            return;
+        }
         if(preview!=null && MatchesPlacement(preview,owner,root) &&
             ClassifyCargoSurface(root.transform,preview.Surface,0) is {Aboard:true}){
             // Use the confirmed, support-relative point even if a later native
@@ -513,6 +565,7 @@ public sealed partial class Mod
     static void CargoAfterNativePlacement(PlayerManager __instance,PlacementAnchor? __state)
     {
         if(!__instance.m_PlacedMesh)return;
+        if(__instance.m_LastGearPlacePoint!=null || pendingSlotPlacement!=null)return;
         var root=__instance.m_ObjectToPlace;
         if(root==null)return;
         placementAnchor=__state;

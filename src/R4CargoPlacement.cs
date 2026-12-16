@@ -27,6 +27,14 @@ public sealed partial class Mod
         Hook(typeof(PlayerManager),"ExitMeshPlacement",nameof(CargoBeforeMeshExit),nameof(CargoAfterMeshExit));
         Hook(typeof(PlayerManager),"EnterInspectGearMode",null,nameof(CargoInspectStarted),typeof(GearItem),typeof(Container),typeof(IceFishingHole),typeof(Harvestable),typeof(CookingPotItem));
         Hook(typeof(PlayerManager),"ExitInspectGearMode",nameof(CargoBeforeInspectExit),nameof(CargoAfterInspectExit),typeof(bool));
+        var dropAndPlace=AccessTools.Method(typeof(GearPlacePoint),"DropAndPlaceItem",new[]{typeof(GearItem)})
+            ??throw new MissingMethodException(typeof(GearPlacePoint).FullName,"DropAndPlaceItem");
+        h.Patch(dropAndPlace,prefix:new HarmonyMethod(typeof(Mod),nameof(CargoBeforePlacePointDrop)),
+            postfix:new HarmonyMethod(typeof(Mod),nameof(CargoAfterPlacePointDrop)){priority=HarmonyLib.Priority.Last},
+            finalizer:new HarmonyMethod(typeof(Mod),nameof(CargoEndPlacePointDrop)));
+        Hook(typeof(GearPlacePoint),"ItemPlaced",null,nameof(CargoAfterPlacePointItemPlaced),typeof(GearItem),typeof(GearItem));
+        Hook(typeof(GearPlacePoint),"PlaceGear",null,nameof(CargoAfterPlacePointPlaceGear),typeof(GearItem),typeof(bool));
+        Hook(typeof(CookingPotItem),"StartCooking",null,nameof(CargoAfterCookingStarted),typeof(GearItem));
         Hook(typeof(GearItem),"Drop",null,nameof(CargoGearDropped),typeof(int),typeof(bool),typeof(bool),typeof(bool));
         Hook(typeof(PlayerManager),"Drop",null,nameof(CargoHandDropped),typeof(GameObject),typeof(bool));
         Hook(typeof(PlayerManager),"DropRigidBody",null,nameof(CargoHandDropped),typeof(GameObject),typeof(bool));
@@ -47,6 +55,7 @@ public sealed partial class Mod
     internal static bool IsPlacementCollider(Collider? c)
     {
         if(c==null)return false;
+        if(IsHeldSlotRiderCollider(c))return true;
         var ct=c.transform;
         if(optionalCargo.Count!=0){
             for(var p=ct;p!=null;p=p.parent){
@@ -56,12 +65,12 @@ public sealed partial class Mod
         var pm=GameManager.GetPlayerManagerComponent();
         if(pm!=null){
             if(pm.m_ProxyCollisionVolume==c)return true;
-            if(pm.m_ObjectToPlace is {} ghost){
+            if(pm.m_ObjectToPlace is {} ghost && ghost!=null){
                 var gt=ghost.transform;
                 if(ct==gt || ct.IsChildOf(gt))return true;
                 if(pm.m_DecorationItemChain is {} chain){
                     for(int i=0;i<chain.Count;i++){
-                        if(chain[i]?.Item is {} child && (ct==child.transform || ct.IsChildOf(child.transform)))return true;
+                        if(chain[i]?.Item is {} child && child!=null && (ct==child.transform || ct.IsChildOf(child.transform)))return true;
                     }
                 }
             }
@@ -96,7 +105,8 @@ public sealed partial class Mod
     {
         var root=manager.m_ObjectToPlace;
         if(root==null || ship==null && authoredKeys.Count==0 && !retiredCargo.ContainsKey(scene))return Array.Empty<GameObject>();
-        if(manager.m_ObjectToPlaceGearItem==null && manager.m_ObjectToPlaceDecorationItem==null && R4CargoIdentity.Root(root)==null)
+        if(manager.m_ObjectToPlaceGearItem==null && manager.m_ObjectToPlaceDecorationItem==null &&
+           R4CargoIdentity.Root(root)==null && !warmingDummyPots.ContainsKey(root.GetInstanceID()))
             return Array.Empty<GameObject>();
         var chain=manager.m_DecorationItemChain;
         if(manager.m_ObjectToPlaceDecorationItem==null || chain==null || chain.Count==0)return new[]{root};
@@ -108,21 +118,95 @@ public sealed partial class Mod
         return roots.ToArray();
     }
 
+    static int placePointDropDepth;
+    static (GameObject Root,GearPlacePoint Slot,Quaternion RelativeRotation)? placementOriginSlot,inspectOriginSlot;
+    static void ClearPlacementOriginSlots(){placementOriginSlot=null;inspectOriginSlot=null;}
+
     static void CargoMeshStarted(PlayerManager __instance,bool __result)
     {
         if(!__result)return;
         ResetCargoPlacement();
-        foreach(var root in CargoMeshObjects(__instance))CargoPlacementStarted(root);
+        var roots=CargoMeshObjects(__instance);
+        CaptureHeldSlotRiders(roots);
+        if(__instance.m_ObjectToPlace is {} primary &&
+           FindOccupyingDeckSlotOwner(primary,out var origSlot)!=null && origSlot!=null){
+            placementOriginSlot=(primary,origSlot,Quaternion.Inverse(origSlot.transform.rotation)*primary.transform.rotation);
+        }
+        foreach(var root in roots){
+            if(warmingDummyPots.TryGetValue(root.GetInstanceID(),out var wEntry))wEntry.Held=true;
+            CargoPlacementStarted(root);
+        }
         StartOptionalFurnitureRiders(__instance.m_ObjectToPlace);
     }
 
-    sealed record CargoMeshExit(GameObject[] Roots,bool Placed,bool DestroyOnCancel);
+    sealed record CargoMeshExit(GameObject[] Roots,bool Placed,bool DestroyOnCancel,GearPlacePoint? TargetPlacePoint,GearItem? TargetGear,CookingPotItem? DummyPot,GearItem? DummyFood);
 
     static void CargoBeforeMeshExit(PlayerManager __instance,out CargoMeshExit? __state)
     {
         __state=null;
         var roots=CargoMeshObjects(__instance);
-        if(roots.Length!=0)__state=new(roots,__instance.m_PlacedMesh,(__instance.m_PlaceFlags&PlaceMeshFlags.DestroyOnCancel)!=0);
+        if(roots.Length==0)return;
+        bool placed=__instance.m_PlacedMesh;
+        bool destroyOnCancel=(__instance.m_PlaceFlags&PlaceMeshFlags.DestroyOnCancel)!=0;
+        if(!placed && !destroyOnCancel && ship?.Root!=null){
+            var primary=roots[0];
+            if(placementOriginSlot is {} orig && orig.Root==primary && orig.Slot!=null &&
+               orig.Slot.gameObject.activeInHierarchy && DeckOwner(orig.Slot.transform)!=null &&
+               (orig.Slot.GetPlacedGear() is not {} beforePlaced || beforePlaced==null || beforePlaced.gameObject==primary)){
+                primary.transform.SetPositionAndRotation(orig.Slot.transform.position,orig.Slot.transform.rotation*orig.RelativeRotation);
+                if(primary.GetComponent<GearItem>() is {} cancelGear)cancelGear.ToggleColliders(true);
+                if(primary.GetComponent<CookingPotItem>() is {} pot)pot.RestoreCachedFire();
+                if(__instance.m_LastGearPlacePoint==null)__instance.m_LastGearPlacePoint=orig.Slot;
+                Physics.SyncTransforms();
+            }else if(warmingDummyPots.TryGetValue(primary.GetInstanceID(),out var wEntry) && IsWarmingEntryValid(wEntry)){
+                var hull=ship.Root.transform;
+                primary.transform.SetPositionAndRotation(hull.TransformPoint(wEntry.LocalPosition),hull.rotation*wEntry.LocalRotation);
+                if(primary.GetComponent<GearItem>() is {} cancelGear)cancelGear.ToggleColliders(true);
+                wEntry.Dummy.RestoreCachedFire();
+                Physics.SyncTransforms();
+            }
+        }
+        var lastSlot=__instance.m_LastGearPlacePoint;
+        var targetSlot=placed
+            ? (lastSlot!=null ? lastSlot : (pendingSlotPlacement?.Root==roots[0]?pendingSlotPlacement.Slot:null))
+            : null;
+        var targetGear=targetSlot!=null
+            ? (__instance.m_ObjectToPlaceGearItem!=null ? __instance.m_ObjectToPlaceGearItem : roots[0].GetComponent<GearItem>())
+            : null;
+        var dummyPot=roots[0].GetComponent<CookingPotItem>();
+        if(dummyPot!=null && !dummyPot.IsDummyPot())dummyPot=null;
+        var dummyFood=dummyPot?.m_GearItemBeingCooked;
+        __state=new(roots,placed,destroyOnCancel,targetSlot,targetGear,dummyPot,dummyFood);
+    }
+
+    static void TrackConvertedWarmingDrop(Vector3 around,GameObject dummyGo,GearItem? dummyFood)
+    {
+        if(ship?.Root==null)return;
+        if(dummyFood!=null){
+            if(dummyFood.gameObject.activeInHierarchy && !dummyFood.IsMarkedForNextUpdateDestroy() &&
+               !CargoIsStored(dummyFood.gameObject) && !CargoInPlayerUse(dummyFood.gameObject)){
+                if(FindOccupyingDeckSlotOwner(dummyFood.gameObject,out _) is {} slotOwner)
+                    HandOffToDeckSlot(dummyFood.gameObject,slotOwner);
+                else
+                    CargoWorldPlacement(dummyFood.gameObject);
+                return;
+            }
+            ReleaseConfirmedShoreClaim(dummyFood.gameObject);
+        }
+        var seen=new HashSet<int>();
+        void TryRegisterCooked(GearItem? gi){
+            if(gi==null || gi.gameObject==dummyGo || !seen.Add(gi.gameObject.GetInstanceID()))return;
+            if(!gi.gameObject.activeInHierarchy || gi.m_DisableSerialization || gi.IsMarkedForNextUpdateDestroy() ||
+               CargoIsStored(gi.gameObject) || CargoInPlayerUse(gi.gameObject) || IsRegisteredDeckCargo(gi.gameObject) ||
+               FindOccupyingDeckSlotOwner(gi.gameObject,out _)!=null)return;
+            if((gi.transform.position-around).sqrMagnitude<=.28f*.28f)CargoWorldPlacement(gi.gameObject);
+        }
+        foreach(var c in Physics.OverlapSphere(around,.28f,1<<vp_Layer.Gear,QueryTriggerInteraction.Ignore)){
+            if(c!=null)TryRegisterCooked(c.GetComponentInParent<GearItem>());
+        }
+        if(GearManager.m_Gear is {Count:>0} list){
+            for(int i=list.Count-1;i>=Math.Max(0,list.Count-8);i--)TryRegisterCooked(list[i]);
+        }
     }
 
     static void CargoAfterMeshExit(PlayerManager __instance,CargoMeshExit? __state)
@@ -132,23 +216,104 @@ public sealed partial class Mod
             var item=__state.Roots[i];
             if(item==null)continue;
             if(__state.Placed){
+                if(i==0 && placementOriginSlot is {} prevOrig && prevOrig.Root==item && prevOrig.Slot!=null &&
+                   prevOrig.Slot!=__state.TargetPlacePoint && prevOrig.Slot.GetPlacedGear() is {} oldGear &&
+                   oldGear!=null && oldGear.gameObject==item){
+                    oldGear.SetPlacePoint(null);
+                    bool prevHydrating=hydratingCargo;
+                    hydratingCargo=true;
+                    try{prevOrig.Slot.ItemPlaced(oldGear,null);}
+                    finally{hydratingCargo=prevHydrating;}
+                    if(__state.TargetPlacePoint is {} dstSlot && dstSlot!=null &&
+                       dstSlot.gameObject.activeInHierarchy && dstSlot.GetPlacedGear()==oldGear){
+                        oldGear.SetPlacePoint(dstSlot);
+                        dstSlot.UpdateAttachedFire(null,oldGear);
+                    }
+                }
+                if(i==0 && __state.TargetPlacePoint is {} slot && slot!=null && __state.TargetGear is {} gear &&
+                   gear!=null && gear.gameObject==item && !CargoIsStored(item)){
+                    var slotOwner=DeckOwner(slot.transform);
+                    if(ship!=null && (slotOwner!=null || IsInsideEnclosedCabin(ship,slot.gameObject)) && slot.gameObject.activeInHierarchy){
+                        if(FindOccupyingDeckSlotOwner(item,out var oldSlot)!=null && oldSlot!=null &&
+                           oldSlot!=slot && oldSlot.GetPlacedGear()==gear){
+                            gear.SetPlacePoint(null);
+                            bool prevHydrating=hydratingCargo;
+                            hydratingCargo=true;
+                            try{oldSlot.ItemPlaced(gear,null);}
+                            finally{hydratingCargo=prevHydrating;}
+                        }
+                        if((slot.GetPlacedGear()==null || slot.GetPlacedGear()==gear) && slot.IsAllowedGearItem(gear) &&
+                           (gear.transform.position-slot.transform.position).sqrMagnitude<=.25f*.25f){
+                            EnsureSlotGearAttachedAndReady(slot,gear,gear.transform.rotation);
+                            Physics.SyncTransforms();
+                        }
+                    }
+                    if(FindOccupyingDeckSlotOwner(item,out var occSlot) is {} confirmedOwner){
+                        HandOffToDeckSlot(item,confirmedOwner);
+                        if(occSlot!=null && occSlot.GetPlacedGear() is {} actualOcc && actualOcc!=null && actualOcc.gameObject!=item)
+                            HandOffToDeckSlot(actualOcc.gameObject,confirmedOwner);
+                        ReleaseConfirmedShoreClaim(item);
+                        continue;
+                    }
+                }
+                if(i==0 && __state.DummyPot is {} dPot && dPot!=null){
+                    if(!CargoIsStored(item) && dPot.m_GearItemBeingCooked is {} dFood && dFood!=null){
+                        if(!TryTrackWarmingDummyPot(dPot,dFood))
+                            ReleaseConfirmedShoreClaim(dFood.gameObject);
+                    }else{
+                        RemoveWarmingDummyPot(item.GetInstanceID(),releaseClaim:true);
+                        TrackConvertedWarmingDrop(item.transform.position,item,__state.DummyFood);
+                    }
+                    continue;
+                }
                 if(item==placementCommitted)FinishConfirmedPlacement(item);
                 else if(!CommitPlacement(item,i==0?pendingPlacement??placementAnchor:null))
                     CargoWorldPlacement(item);
                 ReleaseConfirmedShoreClaim(item);
+            }else if(i==0 && __state.DestroyOnCancel){
+                RemoveWarmingDummyPot(item.GetInstanceID(),releaseClaim:true);
+                CargoLifted(item);
+            }else{
+                if(i==0 && !CargoIsStored(item) && !CargoInPlayerUse(item) &&
+                   placementOriginSlot is {} orig && orig.Root==item && orig.Slot!=null &&
+                   orig.Slot.gameObject.activeInHierarchy && DeckOwner(orig.Slot.transform) is {} origOwner &&
+                   item.GetComponent<GearItem>() is {} origGear && origGear!=null &&
+                   (orig.Slot.GetPlacedGear() is not {} cancelPlaced || cancelPlaced==null || cancelPlaced.gameObject==item)){
+                    EnsureSlotGearAttachedAndReady(orig.Slot,origGear,orig.Slot.transform.rotation*orig.RelativeRotation);
+                    HandOffToDeckSlot(item,origOwner);
+                    Physics.SyncTransforms();
+                    continue;
+                }
+                if(i==0 && __state.DummyPot is {} cancelDummy && cancelDummy!=null){
+                    if(!CargoIsStored(item) && cancelDummy.m_GearItemBeingCooked is {} cancelFood && cancelFood!=null &&
+                       warmingDummyPots.TryGetValue(item.GetInstanceID(),out var wEntry) && ship?.Root!=null){
+                        wEntry.Held=false;
+                        var hull=ship.Root.transform;
+                        item.transform.SetPositionAndRotation(hull.TransformPoint(wEntry.LocalPosition),hull.rotation*wEntry.LocalRotation);
+                        if(!cancelFood.transform.IsChildOf(item.transform))
+                            cancelFood.transform.SetPositionAndRotation(item.transform.position,item.transform.rotation);
+                        Physics.SyncTransforms();
+                    }else{
+                        RemoveWarmingDummyPot(item.GetInstanceID(),releaseClaim:true);
+                        TrackConvertedWarmingDrop(item.transform.position,item,__state.DummyFood);
+                    }
+                    continue;
+                }
+                CargoRestoreOrLift(item);
             }
-            else if(i==0 && __state.DestroyOnCancel)CargoLifted(item);
-            else CargoRestoreOrLift(item);
         }
         SettlePendingOptionalCargo(__state.Roots[0],__state.Placed);
+        FinishHeldSlotRiders();
         ResetCargoPlacement();
         FinishOrphanedOptionalCargo(__state.Placed);
     }
 
     static void CargoInspectStarted(PlayerManager __instance,GearItem __0)
     {
-        if(ship!=null && __0!=null && __instance.m_InspectModeActive && __instance.GearItemBeingInspected()==__0)
-            CargoPlacementStarted(__0.gameObject);
+        if(ship==null || __0==null || !__instance.m_InspectModeActive || __instance.GearItemBeingInspected()!=__0)return;
+        if(FindOccupyingDeckSlotOwner(__0.gameObject,out var origSlot)!=null && origSlot!=null)
+            inspectOriginSlot=(__0.gameObject,origSlot,Quaternion.Inverse(origSlot.transform.rotation)*__0.transform.rotation);
+        CargoPlacementStarted(__0.gameObject);
     }
 
     static void CargoBeforeInspectExit(PlayerManager __instance,out GameObject? __state)
@@ -159,7 +324,60 @@ public sealed partial class Mod
 
     static void CargoAfterInspectExit(PlayerManager __instance,GameObject? __state)
     {
-        if(__state!=null && !__instance.m_InspectModeActive)CargoRestoreOrLift(__state);
+        if(__instance.m_InspectModeActive)return;
+        var origin=inspectOriginSlot;
+        inspectOriginSlot=null;
+        if(__state==null)return;
+        if(!CargoIsStored(__state) && !CargoInPlayerUse(__state) &&
+           origin is {} orig && orig.Root==__state && orig.Slot!=null &&
+           orig.Slot.gameObject.activeInHierarchy && DeckOwner(orig.Slot.transform) is {} slotOwner &&
+           __state.GetComponent<GearItem>() is {} inspectGear && inspectGear!=null &&
+           (orig.Slot.GetPlacedGear() is not {} inspPlaced || inspPlaced==null || inspPlaced.gameObject==__state)){
+            EnsureSlotGearAttachedAndReady(orig.Slot,inspectGear,orig.Slot.transform.rotation*orig.RelativeRotation);
+            HandOffToDeckSlot(__state,slotOwner);
+            Physics.SyncTransforms();
+            return;
+        }
+        CargoRestoreOrLift(__state);
+    }
+
+    static void CargoBeforePlacePointDrop() => placePointDropDepth++;
+    static void CargoEndPlacePointDrop(){ if(placePointDropDepth>0)placePointDropDepth--; }
+    static void CargoAfterPlacePointDrop(GearPlacePoint __instance,GearItem? __0)
+    {
+        if(ship==null || hydratingCargo)return;
+        SyncDeckPlacePointAfterChange(__instance,null);
+        if(__0!=null && !CargoIsStored(__0.gameObject) && !CargoInPlayerUse(__0.gameObject) &&
+           FindOccupyingDeckSlotOwner(__0.gameObject,out _)==null && NearCargoDeck(__0.gameObject)){
+            CargoWorldPlacement(__0.gameObject);
+        }
+    }
+    static void CargoAfterPlacePointItemPlaced(GearPlacePoint __instance,GearItem? __0)
+        => SyncDeckPlacePointAfterChange(__instance,__0);
+    static void CargoAfterPlacePointPlaceGear(GearPlacePoint __instance)
+        => SyncDeckPlacePointAfterChange(__instance,null);
+
+    static void SyncDeckPlacePointAfterChange(GearPlacePoint? point,GearItem? previousGear)
+    {
+        if(hydratingCargo || ship==null || point==null)return;
+        if(DeckOwner(point.transform) is not {} slotOwner || !R4CargoPayload.OwnedComponent(slotOwner.Root,point))return;
+        var current=point.GetPlacedGear();
+        if(current!=null)HandOffToDeckSlot(current.gameObject,slotOwner);
+        if(previousGear!=null && previousGear!=current && previousGear.gameObject.activeInHierarchy &&
+           !CargoIsStored(previousGear.gameObject) && !CargoInPlayerUse(previousGear.gameObject) &&
+           FindOccupyingDeckSlotOwner(previousGear.gameObject,out _)==null && NearCargoDeck(previousGear.gameObject))
+            CargoWorldPlacement(previousGear.gameObject);
+    }
+
+    static void CargoAfterCookingStarted(CookingPotItem __instance,GearItem? __0)
+    {
+        if(hydratingCargo || ship?.Root==null || __instance==null || !__instance.IsDummyPot() || __0==null)return;
+        if((FindOccupyingDeckSlotOwner(__instance.gameObject,out _) ?? FindOccupyingDeckSlotOwner(__0.gameObject,out _)) is {} slotOwner){
+            RemoveWarmingDummyPot(__instance.gameObject.GetInstanceID(),releaseClaim:true);
+            HandOffToDeckSlot(__instance.gameObject,slotOwner);
+            return;
+        }
+        TryTrackWarmingDummyPot(__instance,__0);
     }
 
     static bool CargoIsStored(GameObject item)
@@ -188,7 +406,7 @@ public sealed partial class Mod
     {
         if(__result==null)return;
         ReleaseConfirmedShoreClaim(__result.gameObject);
-        if(ship==null)return;
+        if(ship==null || placePointDropDepth>0)return;
         if(__2)CargoWorldPlacement(__result.gameObject);
         else MelonCoroutines.Start(CargoAfterDropFrame(__result.gameObject,ship));
     }
