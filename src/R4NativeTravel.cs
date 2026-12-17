@@ -38,9 +38,9 @@ internal static class R4NativeTravel
             throw new InvalidOperationException(L10n.Pick("正在等待复活出生点。","Waiting for the player's respawn location."));
         if(GameManager.GetPlayerManagerComponent()?.PlayerIsDead()!=false)
             throw new InvalidOperationException(L10n.Pick("当前没有可随艇过图的存活人物。","You must be alive to travel with the airship."));
-        if(gate.Id==R4AirRoutes.FerryId){
-            if(!R4IronRoad.IsOpen(gate))throw new InvalidOperationException(L10n.Pick("当前无法使用这个 DLC 港口。","This DLC port is currently unavailable."));
-        }else if(gate.Scene=="TracksRegion" && gate.Destination=="LongRailTransitionZone" && !R4IronRoad.ContentAvailable("DLC01"))
+        if(gate.Dlc=="DLC02" && !R4IronRoad.ContentAvailable("DLC02"))
+            throw new InvalidOperationException(L10n.Pick("此航线需要铁路 DLC。","This route requires the Iron Road DLC."));
+        if((gate.Dlc=="DLC01" || (gate.Scene=="TracksRegion" && gate.Destination=="LongRailTransitionZone")) && !R4IronRoad.ContentAvailable("DLC01"))
             throw new InvalidOperationException(L10n.Pick("此航线需要远境 DLC。","This route requires Tales from the Far Territory."));
         return slot;
     }

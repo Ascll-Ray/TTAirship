@@ -9,7 +9,7 @@ internal static partial class R4AirRoutes
 
     internal sealed partial record Endpoint(string Id, string Scene, string Destination, string Name,
         string ArrivalSpawn, Vector3 Anchor, Vector3 Gate, Vector3 Outward, float MinRootY, float ApproachY,
-        string SourceTarget, string SourceSpawn);
+        string SourceTarget, string SourceSpawn, string Dlc = "");
 
     private sealed class Row
     {
@@ -20,6 +20,7 @@ internal static partial class R4AirRoutes
         public string ArrivalSpawn { get; set; } = "";
         public string SourceTarget { get; set; } = "";
         public string SourceSpawn { get; set; } = "";
+        public string Dlc { get; set; } = "";
         public float[] Anchor { get; set; } = Array.Empty<float>();
         public float[] Gate { get; set; } = Array.Empty<float>();
         public float[] Outward { get; set; } = Array.Empty<float>();
@@ -27,38 +28,40 @@ internal static partial class R4AirRoutes
         public float ApproachY { get; set; }
     }
 
-    private static readonly Dictionary<string, Endpoint[]> ByScene = Load();
+    private static readonly (Dictionary<string, Endpoint[]> All, Dictionary<string, Endpoint[]> BaseOnly) Tables = Load();
 
-    private static Dictionary<string, Endpoint[]> Load()
+    private static (Dictionary<string, Endpoint[]> All, Dictionary<string, Endpoint[]> BaseOnly) Load()
     {
         using var stream = typeof(R4AirRoutes).Assembly.GetManifestResourceStream("TTAirship.R4AirRoutes.json")
             ?? throw new InvalidDataException("Missing aerial route resource");
         var rows = JsonSerializer.Deserialize<Row[]>(stream) ?? throw new InvalidDataException("Missing aerial route data");
         static Vector3 V(float[] v) => new(v[0], v[1], v[2]);
-        return rows.Select(r => new Endpoint(r.Id, r.Scene, r.Destination, r.Name, r.ArrivalSpawn,
+        var all = rows.Select(r => new Endpoint(r.Id, r.Scene, r.Destination, r.Name, r.ArrivalSpawn,
                 V(r.Anchor), V(r.Gate), Vector3.Normalize(V(r.Outward)), r.MinRootY, r.ApproachY,
-                r.SourceTarget, r.SourceSpawn))
+                r.SourceTarget, r.SourceSpawn, r.Dlc))
             .GroupBy(e => e.Scene, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+        var baseOnly = new Dictionary<string, Endpoint[]>(all, StringComparer.Ordinal);
+        if (all.TryGetValue(MainlandPort, out var port))
+            baseOnly[MainlandPort] = port.Where(e => !string.Equals(e.Dlc, "DLC02", StringComparison.Ordinal)).ToArray();
+        return (all, baseOnly);
     }
 
     internal const string FerryId="iron-road-fulmar";
     internal const string MainlandPort="WhalingStationRegion";
-    static Endpoint? ferry;
+    static bool ironRoadEnabled;
     internal static int Revision {get;private set;}
-    static Endpoint[] portRoutes=Array.Empty<Endpoint>();
-    internal static void SetFerry(Endpoint? endpoint)
+    internal static bool SetIronRoadEnabled(bool enabled)
     {
-        if(ferry==endpoint)return;
-        ferry=endpoint;
+        if(ironRoadEnabled==enabled)return false;
+        ironRoadEnabled=enabled;
         Revision++;
-        portRoutes=endpoint==null?Array.Empty<Endpoint>():FixedRoutes(endpoint.Scene).Append(endpoint).ToArray();
+        return true;
     }
-    static Endpoint[] FixedRoutes(string scene)=>ByScene.TryGetValue(scene,out var items)?items:Array.Empty<Endpoint>();
-    internal static Endpoint[] From(string scene)=>ferry?.Scene==scene?portRoutes:FixedRoutes(scene);
-    internal static string DestinationSpawn(Endpoint endpoint)=>
-        endpoint.Id==FerryId?endpoint.SourceSpawn:Peer(endpoint).ArrivalSpawn;
+    internal static Endpoint[] From(string scene)=>(ironRoadEnabled?Tables.All:Tables.BaseOnly).TryGetValue(scene,out var items)?items:Array.Empty<Endpoint>();
+    internal static Endpoint[] AllFrom(string scene)=>Tables.All.TryGetValue(scene,out var items)?items:Array.Empty<Endpoint>();
+    internal static string DestinationSpawn(Endpoint endpoint)=>Peer(endpoint).ArrivalSpawn;
 
-    internal static Endpoint Peer(Endpoint e) => From(e.Destination).Single(other => other.Id == e.Id && other.Destination == e.Scene);
+    internal static Endpoint Peer(Endpoint e) => AllFrom(e.Destination).Single(other => other.Id == e.Id && other.Destination == e.Scene);
 
     internal static Vector3 ArrivalCenter(Endpoint e,float distance,float lateral,float height)
     {

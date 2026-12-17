@@ -347,6 +347,8 @@ public sealed partial class Mod
         else if(!CommitCargoForTravel(state,out var why)){
             SignalFlare.MakeFresh(plan.Flare);lastSignalHand=null;Notice(why);return;
         }
+        plan.Hull.UpdateWildlifeNavBlockers(false,false);
+        ResetHazardShieldState();
         UseStandbyHull(plan.Hull);
         state.Position=A(plan.Landing);state.Yaw=plan.Facing.eulerAngles.y;state.Pitch=0;
         state.Aboard=state.ResumeBlockedSeat=false;state.ClimbedLadder=null;state.LadderPosition=0;

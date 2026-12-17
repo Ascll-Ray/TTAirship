@@ -75,17 +75,14 @@ internal sealed class R4VoyageState
     internal void Land(string region,SavedShip vessel)
     {
         if(Passage?.Destination!=region)throw new InvalidOperationException(L10n.Pick("到达地区与航线不符。","The arrival region does not match this route."));
-        bool ferryArrival=Passage.Id==R4AirRoutes.FerryId;
         Park(region,vessel);Passage=null;
         vessel.SuppressedAirways=null;
         var p=vessel.Position;
         var center=new System.Numerics.Vector3(p[0],p[1],p[2]);
         // Two Mystery Lake circles overlap. Only circles covering the actual
         // accepted arrival pose were already occupied when this hull appeared.
-        foreach(var gate in R4AirRoutes.From(region))
+        foreach(var gate in R4AirRoutes.AllFrom(region))
             if(R4AirRoutes.Contains(gate,center))SuppressAirway(gate.Id);
-        if(ferryArrival && !R4AirRoutes.From(region).Any(e=>e.Id==R4AirRoutes.FerryId))
-            SuppressAirway(R4AirRoutes.FerryId);
     }
 }
 

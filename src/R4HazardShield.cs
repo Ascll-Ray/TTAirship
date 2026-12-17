@@ -1,5 +1,6 @@
 using HarmonyLib;
 using Il2Cpp;
+using Il2CppTLD.AI;
 using MelonLoader;
 using UnityEngine;
 using static TTAirship.AirshipAsset;
@@ -9,10 +10,35 @@ namespace TTAirship;
 public sealed partial class Mod
 {
     static string? suppressedIceCrackingAudio;
+    static float stationaryNavSeconds;
 
     static void ResetHazardShieldState()
     {
         suppressedIceCrackingAudio = null;
+        stationaryNavSeconds = 0f;
+    }
+
+    static bool ReadyForWildlifeNavCarve()
+        => ActiveHullForProtection()
+           && plant.BallonetMode == 0
+           && Mathf.Abs(plant.ForwardSpeed) <= 0.2f
+           && Mathf.Abs(plant.SideSpeed) <= 0.2f
+           && Mathf.Abs(plant.VerticalSpeed) <= 0.15f
+           && Mathf.Abs(plant.TurnRate) <= 0.2f
+           && Mathf.Abs(plant.PitchRate) <= 0.05f
+           && actualAirspeed <= 0.5f
+           && Mathf.Abs(actualVertical) <= 0.15f
+           && Mathf.Abs(actualTurn) <= 0.2f;
+
+    static void UpdateWildlifeNavBlockersState()
+    {
+        if (ship == null) return;
+        float navDt = Time.unscaledDeltaTime;
+        if (ReadyForWildlifeNavCarve() && navDt > 0f)
+            stationaryNavSeconds = Mathf.Min(1f, stationaryNavSeconds + Mathf.Min(navDt, 0.1f));
+        else
+            stationaryNavSeconds = 0f;
+        ship.UpdateWildlifeNavBlockers(stationaryNavSeconds >= 0.35f, doorOpen || ladderDown);
     }
 
     internal static bool ShouldYieldToNativeControl(PlayerControlMode mode, bool inStruggle)
@@ -105,7 +131,16 @@ public sealed partial class Mod
 
         // A3: Predator wall-clipping / ladder protection & struggle emergency unseat
         TryHook(typeof(PlayerManager), nameof(PlayerManager.PlayerIsInvisibleToAi), null, nameof(AfterInvisibleToAi), Type.EmptyTypes);
+        TryHook(typeof(BaseAi), nameof(BaseAi.CanPlayerBeReached), null, nameof(AfterCanPlayerBeReached));
         TryHook(typeof(BaseAi), nameof(BaseAi.EnterAttackModeIfPossible), nameof(BeforeAiAttack), null, new[] { typeof(Vector3), typeof(bool) });
+        TryHook(typeof(BaseAi), nameof(BaseAi.SetAiMode), nameof(BeforeSetAiMode), null, new[] { typeof(AiMode) });
+        TryHook(typeof(BaseAi), nameof(BaseAi.OnMooseStartStompAttack), nameof(BeforeMooseStomp), null, Type.EmptyTypes);
+        TryHook(typeof(CougarManager), nameof(CougarManager.MaybeAimNearMiss), nameof(BeforeCougarNearMiss), null, new[] { typeof(Vector3) });
+        TryHook(typeof(CougarManager), nameof(CougarManager.CanPlayCinematic), null, nameof(AfterCougarCanPlayCinematic), Type.EmptyTypes);
+        TryHook(typeof(AiCougar), nameof(AiCougar.SetWillDoPassingAttack), nameof(BeforeCougarPassingAttack), null, Type.EmptyTypes);
+        TryHook(typeof(AiCougar), nameof(AiCougar.CanDoPassingAttack), null, nameof(AfterCougarCanPassingAttack), Type.EmptyTypes);
+        TryHook(typeof(AiCougar), nameof(AiCougar.WillDoPassingAttack), null, nameof(AfterCougarCanPassingAttack), Type.EmptyTypes);
+        TryHook(typeof(AiCougar), nameof(AiCougar.DoPassingAttackDamage), nameof(BeforeCougarPassingDamage), null, Type.EmptyTypes);
         TryHook(typeof(PlayerStruggle), nameof(PlayerStruggle.Begin), nameof(BeforeStruggleInterrupt), null, new[] { typeof(GameObject) });
         TryHook(typeof(PlayerStruggle), nameof(PlayerStruggle.BeginSpearStruggle), nameof(BeforeStruggleInterrupt), null, new[] { typeof(GameObject), typeof(bool) });
 
@@ -143,7 +178,7 @@ public sealed partial class Mod
                 suppressedIceCrackingAudio = null;
             else if (__instance.m_IceCrackingSoundID == 0 &&
                      !string.IsNullOrEmpty(suppressedIceCrackingAudio) &&
-                     GameManager.GetPlayerObject() is { } playerObj)
+                     GameManager.GetPlayerObject() is { } playerObj && playerObj != null)
             {
                 string audio = suppressedIceCrackingAudio;
                 suppressedIceCrackingAudio = null;
@@ -172,7 +207,7 @@ public sealed partial class Mod
         {
             __instance.m_ShowingWeakIceLabel = false;
             var hud = InterfaceManager.GetPanel<Panel_HUD>();
-            if (hud?.m_ThinIceAnimator != null)
+            if (hud != null && hud.m_ThinIceAnimator != null)
                 hud.m_ThinIceAnimator.SetBool(__instance.m_AnimParameter_ShowThinIceIndicator, false);
         }
         return false;
@@ -196,7 +231,8 @@ public sealed partial class Mod
         if (__instance.m_ShowedContactLocID)
         {
             __instance.m_ShowedContactLocID = false;
-            InterfaceManager.GetPanel<Panel_HUD>()?.ClearWarningMessage();
+            if (InterfaceManager.GetPanel<Panel_HUD>() is { } hud && hud != null)
+                hud.ClearWarningMessage();
         }
         return false;
     }
@@ -229,16 +265,34 @@ public sealed partial class Mod
     static bool BeforeAfflictionEnter(AfflictionTriggerVolume __instance, Collider? __0)
         => __0 == null || __instance.m_BlockSuffocating || doorOpen || !ShelteredInCabin() || !IsPlayer(__0);
 
+    static bool IsAiTargetingPlayer(BaseAi ai)
+    {
+        var target = ai.m_CurrentTarget;
+        return target != null && target.IsPlayer();
+    }
+
+    static bool IsCougarTargetingPlayerOrUnassigned(BaseAi ai)
+    {
+        var target = ai.m_CurrentTarget;
+        return target == null || target.IsPlayer();
+    }
+
     static void AfterInvisibleToAi(ref bool __result)
     {
-        if (!__result && ActiveHullForProtection() && aboard && (OnLadder || (!doorOpen && ShelteredInCabin())))
+        if (!__result && ActiveHullForProtection() && aboard &&
+            (controls.Seated || OnLadder || voyage.Passage != null || (!doorOpen && ShelteredInCabin())))
             __result = true;
+    }
+
+    static void AfterCanPlayerBeReached(ref bool __result)
+    {
+        if (__result && ProtectedOnShip())
+            __result = false;
     }
 
     static bool BeforeAiAttack(BaseAi __instance, ref bool __result)
     {
-        if (ActiveHullForProtection() && aboard && (OnLadder || ShelteredInCabin()) &&
-            __instance.m_CurrentTarget != null && __instance.m_CurrentTarget.IsPlayer())
+        if (ProtectedOnShip() && IsAiTargetingPlayer(__instance))
         {
             __result = false;
             return false;
@@ -246,9 +300,68 @@ public sealed partial class Mod
         return true;
     }
 
-    static void BeforeStruggleInterrupt()
+    static void BeforeSetAiMode(BaseAi __instance, ref AiMode __0)
     {
-        if (!ActiveHullForProtection()) return;
+        if ((__0 != AiMode.PassingAttack && __0 != AiMode.Struggle) || !ProtectedOnShip())
+            return;
+        bool isCougar = __instance.Cougar != null || __instance.TryCast<AiCougar>() != null;
+        if (__0 == AiMode.PassingAttack && isCougar)
+        {
+            if (!IsCougarTargetingPlayerOrUnassigned(__instance)) return;
+            __0 = AiMode.Wander;
+            __instance.m_DoPassingAttack = false;
+            __instance.ClearTarget();
+            return;
+        }
+        if (!IsAiTargetingPlayer(__instance)) return;
+        if (!isCougar && !controls.Seated && !OnLadder && doorOpen)
+        {
+            __0 = AiMode.HoldGround;
+            return;
+        }
+        __0 = AiMode.Wander;
+        if (isCougar) __instance.m_DoPassingAttack = false;
+        __instance.ClearTarget();
+    }
+
+    static bool BeforeMooseStomp(BaseAi __instance)
+    {
+        if (!ProtectedOnShip() || !IsAiTargetingPlayer(__instance)) return true;
+        __instance.CantReachTarget();
+        return false;
+    }
+
+    static bool BeforeCougarNearMiss() => !ProtectedOnShip();
+
+    static void AfterCougarCanPlayCinematic(ref bool __result)
+    {
+        if (__result && ProtectedOnShip()) __result = false;
+    }
+
+    static bool BeforeCougarPassingAttack(AiCougar __instance)
+        => !ProtectedOnShip() || !IsCougarTargetingPlayerOrUnassigned(__instance);
+
+    static void AfterCougarCanPassingAttack(AiCougar __instance, ref bool __result)
+    {
+        if (__result && ProtectedOnShip() && IsCougarTargetingPlayerOrUnassigned(__instance)) __result = false;
+    }
+
+    static bool BeforeCougarPassingDamage(AiCougar __instance)
+        => !ProtectedOnShip() || !IsCougarTargetingPlayerOrUnassigned(__instance);
+
+    static bool BeforeStruggleInterrupt(GameObject? __0)
+    {
+        if (!ActiveHullForProtection()) return true;
+        if (ProtectedOnShip())
+        {
+            if (__0 != null && __0.GetComponent<BaseAi>() is { } ai && ai != null)
+            {
+                ai.ClearTarget();
+                ai.SetAiMode(AiMode.Wander);
+            }
+            return false;
+        }
         ReleaseForNativeInterrupt();
+        return true;
     }
 }

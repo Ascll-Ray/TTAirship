@@ -106,7 +106,9 @@ internal static class R4CargoSafehouse
 
     static void RejectWindowGlassWall(RaycastHit __0,ref bool __result)
     {
-        if(__result && __0.collider!=null && Mod.IsCabinWindowCollider(__0.collider))__result=false;
+        if(__0.collider==null)return;
+        if(Mod.IsCabinWindowCollider(__0.collider)){__result=false;return;}
+        if(!__result && Mod.IsCabinMountableWallHit(__0))__result=true;
     }
 
     static void DecorationEnabled(DecorationItem __instance,ref bool __result)

@@ -118,6 +118,7 @@ internal static class R4CabinShape
     static int YBin(float y)=>Math.Clamp((int)(y*YBands/Roof),0,YBands-1);
     static int ZBin(float z)=>Math.Clamp((int)((z-Aft)*ZBands/(Nose-Aft)),0,ZBands-1);
 
+    internal static float FloorAt(Vector3 p)=>Floor(p);
     static float Floor(Vector3 p)
     {
         bool stair=p.x>=-3.96f && p.x<=-2.3375f;

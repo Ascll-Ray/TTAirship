@@ -19,6 +19,8 @@ internal sealed class R4CargoPose
     public R4CargoPayload? Payload {get;set;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool PreferNative {get;set;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WallMounted {get;set;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? NativeRegion {get;set;}
     internal R4CargoPayload.RetryBudget Retry=new();
@@ -81,6 +83,7 @@ public sealed partial class Mod
     static readonly Dictionary<int,(GameObject Root,float Until)> settlingCargo=new();
     static float cargoRetryAt,deckScanAt,deckScanUntil;
     static bool hydratingCargo;
+    internal static bool hydratingCabinCuringPose;
 
     static Quaternion CargoRotation(float[] q)=>new(q[0],q[1],q[2],q[3]);
     static float[] CargoArray(Quaternion q)=>new[]{q.x,q.y,q.z,q.w};
@@ -254,7 +257,7 @@ public sealed partial class Mod
     static bool IsExternalWorldFloor(CargoContact? contact)
         => contact is {Aboard:false} ext && R4CargoIdentity.Root(ext.Surface.gameObject)==null;
 
-    static CargoContact? SupportedCargo(GameObject root,bool allowWall,float floorGap=.11f,bool allowCabinFallback=false)
+    static CargoContact? SupportedCargo(GameObject root,bool allowWall,float floorGap=.11f,bool allowCabinFallback=false,bool preferWall=false)
     {
         var item=root.transform;var t=ship!.Root.transform;
         var envelope=R4CabinShape.Envelope;envelope.Expand(new Vector3(9,4,5));
@@ -262,7 +265,7 @@ public sealed partial class Mod
         var bounds=CargoBounds(root);var b=bounds.center;
         bool inCabin=R4CabinShape.ContainsCabinCargo(t.InverseTransformPoint(b))
             || R4CabinShape.ContainsCabinCargo(t.InverseTransformPoint(item.position));
-        if(allowWall && IsWallOnlyCargo(root)){
+        if(allowWall && (preferWall || IsWallOnlyCargo(root))){
             // Decorations can mount on walls. Use their local thin axis and never
             // bind wall-only items onto a floor cabinet directly beneath them.
             if(inCabin && WallContact(root,bounds) is {Aboard:true} wallOnlyHit)return wallOnlyHit;
@@ -347,6 +350,9 @@ public sealed partial class Mod
         item.SupportId=item.SupportRoot!=null?item.SupportRoot.GetInstanceID():0;
         item.Pose.SupportKey=contact.Parent?.Pose.Key;
         item.Pose.SupportPosition=contact.Parent?.Pose.Position;
+        bool mountedWall=false;
+        CheckMountedCabinWall(contact.Surface,ref mountedWall);
+        item.Pose.WallMounted=mountedWall;
     }
 
     static void ForgetSavedCargo(GameObject root)
@@ -467,7 +473,7 @@ public sealed partial class Mod
 
     static void HandOffNestedStanding(DeckItem item)
     {
-        if(item.Root!=null && item.Root.GetComponent<Rigidbody>() is {} rb && !rb.isKinematic)rb.isKinematic=true;
+        if(item.Root!=null && item.Root.GetComponent<Rigidbody>() is {} rb && rb!=null && !rb.isKinematic)rb.isKinematic=true;
         item.Frozen=null;
         if(item.Root!=null)ForgetStanding(item.Root.GetInstanceID(),item);
     }
@@ -629,7 +635,7 @@ public sealed partial class Mod
 
     static void RetireLeakedPlaceableClone(GameObject root)
     {
-        if(root.GetComponent<Il2CppTLD.Placement.Placeable>() is {} p){
+        if(root.GetComponent<Il2CppTLD.Placement.Placeable>() is {} p && p!=null){
             Il2CppTLD.Placement.PlaceableManager.Remove(p);
             p.m_Invalidated=true;
         }
@@ -648,7 +654,8 @@ public sealed partial class Mod
             if(keptTokens.Contains(CargoToken(row.Key)))continue;
             ReleaseCargoClaim(row.Key);
             if(row.Key.Kind=="placeable" && !string.IsNullOrEmpty(row.Key.Id) &&
-               R4CargoIdentity.RegisteredFurniture(row.Key.Id)?.gameObject is {} liveGhost &&
+               R4CargoIdentity.RegisteredFurniture(row.Key.Id) is {} regP && regP!=null &&
+               regP.gameObject is {} liveGhost && liveGhost!=null &&
                !deckItems.ContainsKey(liveGhost.GetInstanceID()) && !CargoIsStored(liveGhost) &&
                !CargoInPlayerUse(liveGhost) && !R4CargoPayload.LiveObjectHasStoredContents(liveGhost))
                 RetireLeakedPlaceableClone(liveGhost);
@@ -689,7 +696,8 @@ public sealed partial class Mod
             ReleaseCargoClaim(row.Key);
             if(!string.IsNullOrEmpty(row.Key.Id)){
                 retiredFactoryKettleIds.Add(row.Key.Id);
-                var live=R4CargoIdentity.TryFindSaved(row.Key) ?? R4CargoIdentity.RegisteredFurniture(row.Key.Id)?.gameObject;
+                var reg=R4CargoIdentity.RegisteredFurniture(row.Key.Id);
+                var live=R4CargoIdentity.TryFindSaved(row.Key) ?? (reg!=null?reg.gameObject:null);
                 if(live!=null && !deckItems.ContainsKey(live.GetInstanceID()) && !CargoIsStored(live) && !CargoInPlayerUse(live))
                     RetireLeakedPlaceableClone(live);
             }
@@ -751,6 +759,9 @@ public sealed partial class Mod
                 if(pose.Payload!=null && !pose.PreferNative){
                     var hull=ship!.Root.transform;
                     hydratingCargo=true;
+                    R4CabinShape.Prepare(ship.Data);
+                    bool prevCuringPose=hydratingCabinCuringPose;
+                    hydratingCabinCuringPose=pose.Key.Kind=="gear" && R4CabinShape.ContainsCabinCargo(V(pose.Position));
                     try{
                         R14Furnishing.UpgradeFittedPose(pose);
                         var position=hull.TransformPoint(V(pose.Position));
@@ -766,7 +777,7 @@ public sealed partial class Mod
                             pose.Rotation=CargoArray(Quaternion.Inverse(hull.rotation)*match.transform.rotation);
                             RememberCargoClaim(pose.Key);
                         }
-                    }finally{hydratingCargo=false;}
+                    }finally{hydratingCabinCuringPose=prevCuringPose;hydratingCargo=false;}
                 }else if(match!=null && !Matches(match)){
                     ReleaseCargoClaim(pose.Key,match);missingCargo.RemoveAt(i);continue;
                 }
@@ -860,7 +871,8 @@ public sealed partial class Mod
             if(item.SupportRoot==null && missingCargo.Any(Matches))return;
         }
         bool missingSavedParent=key!=null && item.SupportRoot==null;
-        var contact=SupportedCargo(item.Root,item.Pose.Key.Kind is "decoration" or "placeable",allowCabinFallback:!missingSavedParent);
+        var contact=SupportedCargo(item.Root,item.Pose.Key.Kind is "decoration" or "placeable",
+            allowCabinFallback:!missingSavedParent,preferWall:item.Pose.WallMounted);
         if(contact is {Aboard:true} && (item.SupportRoot==null || contact.Value.Parent?.Root==item.SupportRoot))
             AssignSupport(item,contact.Value);
         else if(!missingSavedParent && item.Surface==null && ship!=null && (item.Pose.OriginalMount || IsInsideEnclosedCabin(ship,item.Root)))
@@ -887,14 +899,20 @@ public sealed partial class Mod
             item.RememberPose();item.Pose.SupportPosition=parent.Pose.Position;
             changedSupports.Add(id);return;
         }
-        if(IsWallOnlyCargo(root)){
-            var wallSupport=SupportedCargo(root,true,.015f,allowCabinFallback:true);
+        bool wallMounted=false;
+        CheckMountedCabinWall(item.Surface,ref wallMounted);
+        if(IsWallOnlyCargo(root) || wallMounted){
+            var previousWall=wallMounted ? item.Surface : null;
+            var wallSupport=SupportedCargo(root,true,.015f,allowCabinFallback:true,preferWall:wallMounted);
             if(wallSupport is {Aboard:true}){
                 if((root.transform.position-item.LastPosition).sqrMagnitude>.000001f ||
                     Quaternion.Angle(root.transform.rotation,item.LastOrientation)>.05f){
                     item.RememberPose();changedSupports.Add(id);
                 }
-                AssignSupport(item,wallSupport.Value);
+                var contact=wallSupport.Value;
+                if(previousWall!=null && contact.Surface==ship?.HullSupport)
+                    contact=new(previousWall,null,true,0);
+                AssignSupport(item,contact);
                 item.Freeze();
                 return;
             }
@@ -1162,6 +1180,8 @@ public sealed partial class Mod
     static partial void CarryPendingPlacement();
     static partial void TryAttachUntouchedFactoryPotToStove();
     static partial void PruneNestedDeckItems();
+    static partial void CheckFastGearInDeckSlot(GameObject candidate,ref bool handled,ref bool inSlot);
+    static partial void CheckMountedCabinWall(Collider? surface,ref bool mounted);
     static partial void ReleaseOwnedSlotGearToDeck(GameObject furnitureRoot);
     static partial void ClearCargoSlotHooks();
     static partial void CarryWarmingDummyPots();

@@ -125,8 +125,9 @@ public sealed partial class Mod
         if(row==null || localShoreDecorations.ContainsKey(CargoToken(key)))return;
         var root=PdidTable.GetGameObject(key.Id);
         if(root!=null){
-            if(root.GetComponent<DecorationItem>() is {} decor && (GameManager.GetInventoryComponent()?.DecorationInInventory(decor)==true ||
-                root.GetComponentInParent<Container>()?.m_DecorationItems?.Contains(decor)==true)){
+            if(root.GetComponent<DecorationItem>() is {} decor && decor!=null &&
+               (GameManager.GetInventoryComponent()?.DecorationInInventory(decor)==true ||
+                (root.GetComponentInParent<Container>() is {} cont && cont!=null && cont.m_DecorationItems?.Contains(decor)==true))){
                 ReleaseCargoClaim(key);return;
             }
             if(CargoInPlayerUse(root) || CargoIsStored(root) || deckItems.ContainsKey(root.GetInstanceID()))return;
@@ -149,6 +150,9 @@ public sealed partial class Mod
     }
     static bool IsGearInDeckSlot(GameObject root)
     {
+        bool handled=false,inSlot=false;
+        CheckFastGearInDeckSlot(root,ref handled,ref inSlot);
+        if(handled)return inSlot;
         var gear=root.GetComponent<GearItem>();
         if(gear==null)return false;
         foreach(var item in deckItems.Values){

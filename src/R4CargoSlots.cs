@@ -40,7 +40,23 @@ public sealed partial class Mod
     }
     sealed record HeldWarmingRider(GameObject FurnitureRoot,WarmingDummyEntry Entry,Vector3 LocalPosition,Quaternion LocalRotation);
 
-    static readonly ConditionalWeakTable<DeckItem,CargoSocket[]> cargoSlots=new();
+    sealed class DeckSlotCache
+    {
+        internal readonly CargoSocket[] Sockets;
+        internal readonly CookingPotItem[] Pots;
+        internal DeckSlotCache(GameObject root)
+        {
+            Sockets=root==null ? Array.Empty<CargoSocket>() :
+                root.GetComponentsInChildren<GearPlacePoint>(true)
+                    .Where(s=>s!=null && R4CargoPayload.OwnedComponent(root,s))
+                    .Select(s=>new CargoSocket(s)).ToArray();
+            Pots=root==null ? Array.Empty<CookingPotItem>() :
+                root.GetComponentsInChildren<CookingPotItem>(true)
+                    .Where(p=>p!=null && R4CargoPayload.OwnedComponent(root,p)).ToArray();
+        }
+    }
+
+    static readonly ConditionalWeakTable<DeckItem,DeckSlotCache> cargoSlots=new();
     static readonly List<HeldSlotRider> heldSlotRiders=new();
     static readonly List<HeldWarmingRider> heldWarmingRiders=new();
     static readonly Dictionary<int,WarmingDummyEntry> warmingDummyPots=new();
@@ -48,10 +64,12 @@ public sealed partial class Mod
     static readonly Vector3 factoryPotLocalPos=new(3.5100002f,1.2520896f,4.4800000f);
     static readonly Vector3 factoryStoveLocalPos=new(3.6180794f,0.0f,4.1900005f);
 
+    static DeckSlotCache GetSlotCache(DeckItem item)
+        => cargoSlots.GetValue(item,static i=>new DeckSlotCache(i.Root));
+
     static void CarrySlotContents(DeckItem item)
     {
-        var slots=cargoSlots.GetValue(item,static i=>i.Root.GetComponentsInChildren<GearPlacePoint>(true)
-            .Where(s=>s!=null && R4CargoPayload.OwnedComponent(i.Root,s)).Select(s=>new CargoSocket(s)).ToArray());
+        var slots=GetSlotCache(item).Sockets;
         if(slots.Length==0)return;
         var owner=item.Root.transform;
         foreach(var state in slots){
@@ -75,8 +93,10 @@ public sealed partial class Mod
             var position=owner.position+owner.rotation*state.Offset;
             var rotation=owner.rotation*state.Rotation;
             t.SetPositionAndRotation(position,rotation);
-            if(gear.m_CookingPotItem?.m_GearItemBeingCooked is {} food && food!=null && !food.transform.IsChildOf(t))
-                food.transform.SetPositionAndRotation(position,rotation);
+            if(gear.m_CookingPotItem is {} gearPot && gearPot!=null &&
+               gearPot.m_GearItemBeingCooked is {} gearFood && gearFood!=null &&
+               !gearFood.transform.IsChildOf(t))
+                gearFood.transform.SetPositionAndRotation(position,rotation);
             // Keep a stable local pose rather than integrating frame-by-frame rounding across a region.
             state.LastPosition=t.position;state.LastRotation=t.rotation;
         }
@@ -106,15 +126,18 @@ public sealed partial class Mod
     {
         occupiedSlot=null;
         if(candidate==null || deckItems.Count==0)return null;
-        var root=R4CargoIdentity.Root(candidate);
+        bool anyOccupied=false;
         bool TryCandidate(GameObject target,out DeckItem? foundOwner,out GearPlacePoint? foundSlot){
             foundOwner=null;foundSlot=null;
             foreach(var item in deckItems.Values){
                 if(item.Root==null || item.Root==target)continue;
-                foreach(var slot in item.Root.GetComponentsInChildren<GearPlacePoint>(true)){
-                    if(slot==null || !R4CargoPayload.OwnedComponent(item.Root,slot))continue;
+                var slots=GetSlotCache(item).Sockets;
+                for(int i=0;i<slots.Length;i++){
+                    var slot=slots[i].Point;
+                    if(slot==null)continue;
                     var occ=slot.GetPlacedGear();
                     if(occ==null)continue;
+                    anyOccupied=true;
                     if(occ.gameObject==target ||
                        (occ.m_CookingPotItem is {} occPot && occPot!=null &&
                         occPot.m_GearItemBeingCooked is {} occFood && occFood!=null &&
@@ -126,8 +149,47 @@ public sealed partial class Mod
             return false;
         }
         if(TryCandidate(candidate,out var owner,out occupiedSlot))return owner;
+        if(!anyOccupied)return null;
+        var root=R4CargoIdentity.Root(candidate);
         if(root!=null && root!=candidate && TryCandidate(root,out owner,out occupiedSlot))return owner;
         return null;
+    }
+
+    static partial void CheckFastGearInDeckSlot(GameObject candidate,ref bool handled,ref bool inSlot)
+    {
+        handled=true;
+        if(candidate==null || deckItems.Count==0)return;
+        bool anyOccupied=false;
+        bool Matches(GameObject target){
+            foreach(var item in deckItems.Values){
+                if(item.Root==null || item.Root==target)continue;
+                var cache=GetSlotCache(item);
+                for(int i=0;i<cache.Sockets.Length;i++){
+                    var slot=cache.Sockets[i].Point;
+                    if(slot==null)continue;
+                    var occ=slot.GetPlacedGear();
+                    if(occ==null)continue;
+                    anyOccupied=true;
+                    if(occ.gameObject==target ||
+                       (occ.m_CookingPotItem is {} occPot && occPot!=null &&
+                        occPot.m_GearItemBeingCooked is {} occFood && occFood!=null &&
+                        occFood.gameObject==target))return true;
+                }
+                for(int i=0;i<cache.Pots.Length;i++){
+                    var pot=cache.Pots[i];
+                    if(pot==null)continue;
+                    var potFood=pot.m_GearItemBeingCooked;
+                    if(potFood==null)continue;
+                    anyOccupied=true;
+                    if(potFood.gameObject==target)return true;
+                }
+            }
+            return false;
+        }
+        if(Matches(candidate)){inSlot=true;return;}
+        if(!anyOccupied)return;
+        var root=R4CargoIdentity.Root(candidate);
+        if(root!=null && root!=candidate && Matches(root))inSlot=true;
     }
 
     static void HandOffToDeckSlot(GameObject? candidate,DeckItem? slotOwner=null)
@@ -158,7 +220,7 @@ public sealed partial class Mod
 
     static void DropStandaloneDeckTracking(GameObject root)
     {
-        if(root.GetComponent<Rigidbody>() is {} rb && !rb.isKinematic)rb.isKinematic=true;
+        if(root.GetComponent<Rigidbody>() is {} rb && rb!=null && !rb.isKinematic)rb.isKinematic=true;
         int id=root.GetInstanceID();
         settlingCargo.Remove(id);
         looseProps.Remove(id);
@@ -181,7 +243,7 @@ public sealed partial class Mod
             gear.SetPlacePoint(slot);
             slot.UpdateAttachedFire(null,gear);
         }
-        if(slot.GetPlacedGear()==gear && gear.m_CookingPotItem is {} pot &&
+        if(slot.GetPlacedGear()==gear && gear.m_CookingPotItem is {} pot && pot!=null &&
            (pot.GetGearPlacePoint()!=null || slot.m_FireToAttach!=null)){
             pot.m_CanOnlyWarmUpFood=false;
         }
@@ -190,11 +252,40 @@ public sealed partial class Mod
     static partial void PruneNestedDeckItems()
     {
         if(deckItems.Count<2)return;
-        foreach(var item in deckItems.Values.ToArray()){
-            if(item.Root==null || item.Held)continue;
-            if(FindOccupyingDeckSlotOwner(item.Root,out _) is {} owner)
-                HandOffToDeckSlot(item.Root,owner);
+        List<(GameObject Target,DeckItem Owner)>? toPrune=null;
+        foreach(var owner in deckItems.Values){
+            if(owner.Root==null)continue;
+            var cache=GetSlotCache(owner);
+            if(cache.Sockets.Length==0 && cache.Pots.Length==0)continue;
+            for(int i=0;i<cache.Sockets.Length;i++){
+                var slot=cache.Sockets[i].Point;
+                if(slot==null)continue;
+                var occ=slot.GetPlacedGear();
+                if(occ==null)continue;
+                if(occ.gameObject!=owner.Root &&
+                   deckItems.TryGetValue(occ.gameObject.GetInstanceID(),out var nestedItem) && !nestedItem.Held){
+                    (toPrune??=new()).Add((occ.gameObject,owner));
+                }
+                if(occ.m_CookingPotItem is {} occPot && occPot!=null &&
+                   occPot.m_GearItemBeingCooked is {} occFood && occFood!=null &&
+                   occFood.gameObject!=owner.Root &&
+                   deckItems.TryGetValue(occFood.gameObject.GetInstanceID(),out var nestedFood) && !nestedFood.Held){
+                    (toPrune??=new()).Add((occFood.gameObject,owner));
+                }
+            }
+            for(int i=0;i<cache.Pots.Length;i++){
+                var pot=cache.Pots[i];
+                if(pot==null)continue;
+                if(pot.m_GearItemBeingCooked is {} potFood && potFood!=null &&
+                   potFood.gameObject!=owner.Root &&
+                   deckItems.TryGetValue(potFood.gameObject.GetInstanceID(),out var nestedPotFood) && !nestedPotFood.Held){
+                    (toPrune??=new()).Add((potFood.gameObject,owner));
+                }
+            }
         }
+        if(toPrune==null)return;
+        foreach(var (target,owner) in toPrune)
+            HandOffToDeckSlot(target,owner);
     }
 
     static partial void TryAttachUntouchedFactoryPotToStove() => AttachUntouchedFactoryPotToStoveNow();
@@ -237,7 +328,7 @@ public sealed partial class Mod
         }
         if(bestSlot.GetPlacedGear()!=potGear)return false;
         potGear.transform.SetPositionAndRotation(bestSlot.transform.position,desiredRot);
-        if(potGear.m_CookingPotItem is {} cpi)cpi.m_CanOnlyWarmUpFood=false;
+        if(potGear.m_CookingPotItem is {} cpi && cpi!=null)cpi.m_CanOnlyWarmUpFood=false;
         Physics.SyncTransforms();
         HandOffToDeckSlot(potItem.Root,stoveItem);
         return true;
@@ -312,10 +403,14 @@ public sealed partial class Mod
     static partial void CleanupWarmingDummyPots()
     {
         if(warmingDummyPots.Count==0)return;
-        foreach(var kv in warmingDummyPots.ToArray()){
+        List<(int Id,WarmingDummyEntry Entry)>? stale=null;
+        foreach(var kv in warmingDummyPots){
             if(!IsWarmingEntryValid(kv.Value))
-                ReleaseOrRecoverWarmingEntry(kv.Key,kv.Value);
+                (stale??=new()).Add((kv.Key,kv.Value));
         }
+        if(stale==null)return;
+        foreach(var (id,entry) in stale)
+            ReleaseOrRecoverWarmingEntry(id,entry);
     }
 
     static bool TryTrackWarmingDummyPot(CookingPotItem dummy,GearItem food)
@@ -350,7 +445,7 @@ public sealed partial class Mod
             return false;
         }
         if(prevFoodItem?.Pose.Key.InteriorId>0)foodKey.InteriorId=prevFoodItem.Pose.Key.InteriorId;
-        if(dummy.GetComponent<Rigidbody>() is {} rb && !rb.isKinematic)rb.isKinematic=true;
+        if(dummy.GetComponent<Rigidbody>() is {} rb && rb!=null && !rb.isKinematic)rb.isKinematic=true;
         var hull=ship.Root.transform;
         var dt=dummy.transform;
         var localPos=hull.InverseTransformPoint(dt.position);
@@ -371,10 +466,11 @@ public sealed partial class Mod
     {
         if(warmingDummyPots.Count==0 || ship?.Root==null)return;
         var hull=ship.Root.transform;
-        foreach(var kv in warmingDummyPots.ToArray()){
+        List<(int Id,WarmingDummyEntry Entry)>? stale=null;
+        foreach(var kv in warmingDummyPots){
             var entry=kv.Value;
             if(!IsWarmingEntryValid(entry)){
-                ReleaseOrRecoverWarmingEntry(kv.Key,entry,carryFromHull:true);
+                (stale??=new()).Add((kv.Key,entry));
                 continue;
             }
             if(entry.Held || CargoInPlayerUse(entry.Dummy.gameObject))continue;
@@ -384,6 +480,9 @@ public sealed partial class Mod
             if(!entry.Food.transform.IsChildOf(entry.Dummy.transform))
                 entry.Food.transform.SetPositionAndRotation(pos,rot);
         }
+        if(stale==null)return;
+        foreach(var (id,entry) in stale)
+            ReleaseOrRecoverWarmingEntry(id,entry,carryFromHull:true);
     }
 
     static partial void AppendWarmingDummyManifest(List<R4CargoPose> result,bool frozen)
@@ -484,7 +583,8 @@ public sealed partial class Mod
             var pos=r.Slot.transform.TransformPoint(r.LocalPosition);
             var rot=r.Slot.transform.rotation*r.LocalRotation;
             r.Gear.transform.SetPositionAndRotation(pos,rot);
-            if(r.Gear.m_CookingPotItem?.m_GearItemBeingCooked is {} food && food!=null && !food.transform.IsChildOf(r.Gear.transform))
+            if(r.Gear.m_CookingPotItem is {} syncPot && syncPot!=null &&
+               syncPot.m_GearItemBeingCooked is {} food && food!=null && !food.transform.IsChildOf(r.Gear.transform))
                 food.transform.SetPositionAndRotation(pos,rot);
         }
         foreach(var w in heldWarmingRiders){
@@ -539,7 +639,8 @@ public sealed partial class Mod
                 EnsureSlotGearAttachedAndReady(r.Slot,r.Gear,rot);
                 var pos=r.Slot.transform.TransformPoint(r.LocalPosition);
                 r.Gear.transform.SetPositionAndRotation(pos,rot);
-                if(r.Gear.m_CookingPotItem?.m_GearItemBeingCooked is {} food && food!=null && !food.transform.IsChildOf(r.Gear.transform))
+                if(r.Gear.m_CookingPotItem is {} finPot && finPot!=null &&
+                   finPot.m_GearItemBeingCooked is {} food && food!=null && !food.transform.IsChildOf(r.Gear.transform))
                     food.transform.SetPositionAndRotation(pos,rot);
                 if(DeckOwner(r.Slot.transform) is {} owner)HandOffToDeckSlot(r.Gear.gameObject,owner);
                 else if(NearCargoDeck(r.Gear.gameObject))CargoWorldPlacement(r.Gear.gameObject);
@@ -630,7 +731,7 @@ public sealed partial class Mod
             gear.SetPlacePoint(null);
         }
         GameObject? droppedGo=null;
-        if(gear.m_CookingPotItem is {} pot && (pot.IsDummyPot() || gear.m_DisableSerialization)){
+        if(gear.m_CookingPotItem is {} pot && pot!=null && (pot.IsDummyPot() || gear.m_DisableSerialization)){
             var food=pot.m_GearItemBeingCooked;
             if(food!=null){
                 pot.m_GearItemBeingCooked=null;

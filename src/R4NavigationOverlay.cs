@@ -171,8 +171,9 @@ internal sealed partial class R4Navigation
         printLabels.Clear();
         if(selectedChart==null)return;
         if(selectedChart==liveZone){
-            chartInk.mainTexture=liveTerrain!=null?liveTerrain:Texture2D.whiteTexture;
-            chartInk.color=liveTerrain!=null?Color.white:new Color32(185,177,153,255);
+            bool hasLive=liveTerrainReady && liveTerrain!=null;
+            chartInk.mainTexture=hasLive?liveTerrain!:Texture2D.whiteTexture;
+            chartInk.color=hasLive?Color.white:new Color32(185,177,153,255);
         }else{
             charts.Value.Paint(chartPaper,key+".chart",false);
             chartInk.mainTexture=chartPaper;chartInk.color=Color.white;

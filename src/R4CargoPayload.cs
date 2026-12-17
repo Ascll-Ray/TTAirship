@@ -558,7 +558,12 @@ internal sealed partial class R4CargoPayload
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void RestoreContainerPart(Part part,GameObject go,Vector3 pos,Quaternion rot)
-        =>RestoreContainer(go.GetComponent<Container>(),part,pos,rot);
+    {
+        bool prevCuringPose=Mod.hydratingCabinCuringPose;
+        Mod.hydratingCabinCuringPose=false;
+        try{RestoreContainer(go.GetComponent<Container>(),part,pos,rot);}
+        finally{Mod.hydratingCabinCuringPose=prevCuringPose;}
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void RestoreSlotPart(Part part,GameObject go)

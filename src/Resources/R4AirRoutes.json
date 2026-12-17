@@ -728,6 +728,384 @@
     "SourceSpawn": "HubExitPoint"
   },
   {
+    "Id": "port-track1",
+    "Scene": "IslandATrackSection1",
+    "Destination": "PortRemnantRegion",
+    "Name": "遗迹港",
+    "ArrivalSpawn": "ExitPoint_PortRemnantRegion_Track1",
+    "Anchor": [
+      2633.1425,
+      119.3,
+      141.3674
+    ],
+    "Gate": [
+      2641.4368,
+      114.0477,
+      195.7384
+    ],
+    "Outward": [
+      -0.1508,
+      0,
+      -0.9886
+    ],
+    "MinRootY": 102.048,
+    "ApproachY": 220.173,
+    "SourceTarget": "PortRemnantRegion",
+    "SourceSpawn": "ExitPoint_IslandATrackSection1_Track1",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track1-track2",
+    "Scene": "IslandATrackSection1",
+    "Destination": "IslandATrackSection2",
+    "Name": "安娜岛第 2 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection2",
+    "Anchor": [
+      -1599.4105,
+      128.23,
+      398.2911
+    ],
+    "Gate": [
+      -1546.0812,
+      119.3701,
+      411.7442
+    ],
+    "Outward": [
+      -0.9696,
+      0,
+      -0.2446
+    ],
+    "MinRootY": 107.37,
+    "ApproachY": 158.697,
+    "SourceTarget": "IslandATrackSection2",
+    "SourceSpawn": "ExitPoint_IslandATrackSection1",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track1-track2",
+    "Scene": "IslandATrackSection2",
+    "Destination": "IslandATrackSection1",
+    "Name": "安娜岛第 1 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection1",
+    "Anchor": [
+      -1597.9224,
+      133.83,
+      382.5601
+    ],
+    "Gate": [
+      -1555.703,
+      126.2062,
+      417.8095
+    ],
+    "Outward": [
+      -0.7676,
+      0,
+      -0.6409
+    ],
+    "MinRootY": 114.206,
+    "ApproachY": 171.539,
+    "SourceTarget": "IslandATrackSection1",
+    "SourceSpawn": "ExitPoint_IslandATrackSection2",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track2-track3",
+    "Scene": "IslandATrackSection2",
+    "Destination": "IslandATrackSection3",
+    "Name": "安娜岛第 3 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection3",
+    "Anchor": [
+      2763.3114,
+      123.3,
+      541.065
+    ],
+    "Gate": [
+      2708.8814,
+      116.5624,
+      533.1675
+    ],
+    "Outward": [
+      0.9896,
+      0,
+      0.1436
+    ],
+    "MinRootY": 104.562,
+    "ApproachY": 153.399,
+    "SourceTarget": "IslandATrackSection3",
+    "SourceSpawn": "ExitPoint_IslandATrackSection2",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track2-track3",
+    "Scene": "IslandATrackSection3",
+    "Destination": "IslandATrackSection2",
+    "Name": "安娜岛第 2 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection2",
+    "Anchor": [
+      -1453.9035,
+      102.81,
+      350.7403
+    ],
+    "Gate": [
+      -1399.4382,
+      95.8098,
+      358.3908
+    ],
+    "Outward": [
+      -0.9903,
+      0,
+      -0.1391
+    ],
+    "MinRootY": 83.81,
+    "ApproachY": 141.753,
+    "SourceTarget": "IslandATrackSection2",
+    "SourceSpawn": "ExitPoint_IslandATrackSection3",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track3-track4",
+    "Scene": "IslandATrackSection3",
+    "Destination": "IslandATrackSection4",
+    "Name": "安娜岛第 4 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection4",
+    "Anchor": [
+      2678.4123,
+      129.55,
+      392.8408
+    ],
+    "Gate": [
+      2626.0021,
+      121.5918,
+      376.1625
+    ],
+    "Outward": [
+      0.9529,
+      0,
+      0.3032
+    ],
+    "MinRootY": 109.592,
+    "ApproachY": 171.636,
+    "SourceTarget": "IslandATrackSection4",
+    "SourceSpawn": "ExitPoint_IslandATrackSection3",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track3-track4",
+    "Scene": "IslandATrackSection4",
+    "Destination": "IslandATrackSection3",
+    "Name": "安娜岛第 3 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection3",
+    "Anchor": [
+      -340.0995,
+      114.93,
+      750.6327
+    ],
+    "Gate": [
+      -293.3391,
+      110.8737,
+      721.6765
+    ],
+    "Outward": [
+      -0.8502,
+      0,
+      0.5265
+    ],
+    "MinRootY": 98.874,
+    "ApproachY": 215.51,
+    "SourceTarget": "IslandATrackSection3",
+    "SourceSpawn": "ExitPoint_IslandATrackSection4",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track4-track5",
+    "Scene": "IslandATrackSection4",
+    "Destination": "IslandATrackSection5",
+    "Name": "安娜岛第 5 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection5",
+    "Anchor": [
+      2644.1786,
+      130.3,
+      348.8369
+    ],
+    "Gate": [
+      2589.3023,
+      122.2266,
+      345.1498
+    ],
+    "Outward": [
+      0.9978,
+      0,
+      0.067
+    ],
+    "MinRootY": 110.227,
+    "ApproachY": 160.3,
+    "SourceTarget": "IslandATrackSection5",
+    "SourceSpawn": "ExitPoint_IslandATrackSection4",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track4-track6",
+    "Scene": "IslandATrackSection4",
+    "Destination": "IslandATrackSection6",
+    "Name": "安娜岛第 6 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection6",
+    "Anchor": [
+      2253.8436,
+      127.0,
+      793.3164
+    ],
+    "Gate": [
+      2199.7488,
+      118.3691,
+      783.379
+    ],
+    "Outward": [
+      0.9835,
+      0,
+      0.1807
+    ],
+    "MinRootY": 106.369,
+    "ApproachY": 253.719,
+    "SourceTarget": "IslandATrackSection6",
+    "SourceSpawn": "ExitPoint_IslandATrackSection4",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "port-track5",
+    "Scene": "IslandATrackSection5",
+    "Destination": "PortRemnantRegion",
+    "Name": "遗迹港",
+    "ArrivalSpawn": "ExitPoint_PortRemnantRegion",
+    "Anchor": [
+      -1757.5498,
+      110.63,
+      491.0447
+    ],
+    "Gate": [
+      -1704.5767,
+      103.5493,
+      505.8383
+    ],
+    "Outward": [
+      -0.9631,
+      0,
+      -0.269
+    ],
+    "MinRootY": 91.549,
+    "ApproachY": 143.218,
+    "SourceTarget": "PortRemnantRegion",
+    "SourceSpawn": "ExitPoint_IslandATrackSection5",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track4-track5",
+    "Scene": "IslandATrackSection5",
+    "Destination": "IslandATrackSection4",
+    "Name": "安娜岛第 4 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection4",
+    "Anchor": [
+      2776.8976,
+      104.5648,
+      549.6827
+    ],
+    "Gate": [
+      2725.243,
+      102.5239,
+      530.7934
+    ],
+    "Outward": [
+      0.9392,
+      0,
+      0.3434
+    ],
+    "MinRootY": 90.524,
+    "ApproachY": 159.575,
+    "SourceTarget": "IslandATrackSection4",
+    "SourceSpawn": "ExitPoint_IslandATrackSection5",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track5-track6",
+    "Scene": "IslandATrackSection5",
+    "Destination": "IslandATrackSection6",
+    "Name": "安娜岛第 6 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection6",
+    "Anchor": [
+      2445.0635,
+      152.025,
+      105.2878
+    ],
+    "Gate": [
+      2484.8094,
+      149.913,
+      143.3045
+    ],
+    "Outward": [
+      -0.7227,
+      0,
+      -0.6912
+    ],
+    "MinRootY": 137.913,
+    "ApproachY": 193.659,
+    "SourceTarget": "IslandATrackSection6",
+    "SourceSpawn": "ExitPoint_IslandATrackSection5",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track4-track6",
+    "Scene": "IslandATrackSection6",
+    "Destination": "IslandATrackSection4",
+    "Name": "安娜岛第 4 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection4",
+    "Anchor": [
+      1352.5595,
+      124.98,
+      486.0906
+    ],
+    "Gate": [
+      1299.5307,
+      115.5126,
+      471.4979
+    ],
+    "Outward": [
+      0.9642,
+      0,
+      0.2653
+    ],
+    "MinRootY": 103.513,
+    "ApproachY": 156.841,
+    "SourceTarget": "IslandATrackSection4",
+    "SourceSpawn": "ExitPoint_IslandATrackSection6",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "track5-track6",
+    "Scene": "IslandATrackSection6",
+    "Destination": "IslandATrackSection5",
+    "Name": "安娜岛第 5 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection5",
+    "Anchor": [
+      593.141,
+      217.8,
+      763.5306
+    ],
+    "Gate": [
+      644.4298,
+      208.8992,
+      743.6693
+    ],
+    "Outward": [
+      -0.9325,
+      0,
+      0.3611
+    ],
+    "MinRootY": 196.899,
+    "ApproachY": 312.144,
+    "SourceTarget": "IslandATrackSection5",
+    "SourceSpawn": "ExitPoint_IslandATrackSection6",
+    "Dlc": "DLC02"
+  },
+  {
     "Id": "lake-dam-river",
     "Scene": "LakeRegion",
     "Destination": "DamRiverTransitionZoneB",
@@ -881,7 +1259,8 @@
     "MinRootY": -11.745,
     "ApproachY": 34.3,
     "SourceTarget": "TracksRegion",
-    "SourceSpawn": "DLCExitPoint"
+    "SourceSpawn": "DLCExitPoint",
+    "Dlc": "DLC01"
   },
   {
     "Id": "lake-marsh",
@@ -1116,6 +1495,87 @@
     "ApproachY": 425.288,
     "SourceTarget": "RiverValleyTransitionCave",
     "SourceSpawn": "RVTRansitionEnterPoint1"
+  },
+  {
+    "Id": "iron-road-fulmar",
+    "Scene": "PortRemnantRegion",
+    "Destination": "WhalingStationRegion",
+    "Name": "荒芜据点",
+    "ArrivalSpawn": "IronRoad_Lighthouse_BExitPoint",
+    "Anchor": [
+      251.759,
+      35.7309,
+      686.8053
+    ],
+    "Gate": [
+      252.251,
+      8.2369,
+      631.8075
+    ],
+    "Outward": [
+      -0.0089,
+      0,
+      1.0
+    ],
+    "MinRootY": -3.763,
+    "ApproachY": 75.0,
+    "SourceTarget": "LighthouseBIronRoad",
+    "SourceSpawn": "LighthouseB_EnterPoint",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "port-track1",
+    "Scene": "PortRemnantRegion",
+    "Destination": "IslandATrackSection1",
+    "Name": "安娜岛第 1 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection1_Track1",
+    "Anchor": [
+      -866.6428,
+      23.5837,
+      -6.9103
+    ],
+    "Gate": [
+      -812.3304,
+      19.8279,
+      -15.58
+    ],
+    "Outward": [
+      -0.9875,
+      0,
+      0.1576
+    ],
+    "MinRootY": 7.828,
+    "ApproachY": 100.861,
+    "SourceTarget": "IslandATrackSection1",
+    "SourceSpawn": "ExitPoint_PortRemnantRegion_Track1",
+    "Dlc": "DLC02"
+  },
+  {
+    "Id": "port-track5",
+    "Scene": "PortRemnantRegion",
+    "Destination": "IslandATrackSection5",
+    "Name": "安娜岛第 5 轨道段",
+    "ArrivalSpawn": "ExitPoint_IslandATrackSection5",
+    "Anchor": [
+      875.7056,
+      53.9,
+      -581.4591
+    ],
+    "Gate": [
+      823.0969,
+      43.5957,
+      -565.4178
+    ],
+    "Outward": [
+      0.9565,
+      0,
+      -0.2917
+    ],
+    "MinRootY": 31.596,
+    "ApproachY": 93.244,
+    "SourceTarget": "IslandATrackSection5",
+    "SourceSpawn": "ExitPoint_PortRemnantRegion",
+    "Dlc": "DLC02"
   },
   {
     "Id": "lake-ravine",
@@ -1375,7 +1835,8 @@
     "MinRootY": 226.613,
     "ApproachY": 277.615,
     "SourceTarget": "LongRailTransitionZone",
-    "SourceSpawn": "TracksExitPoint"
+    "SourceSpawn": "TracksExitPoint",
+    "Dlc": "DLC01"
   },
   {
     "Id": "highway-point",
@@ -1402,5 +1863,32 @@
     "ApproachY": 113.0,
     "SourceTarget": "HighwayMineTransitionZone",
     "SourceSpawn": "WhalingExitPoint"
+  },
+  {
+    "Id": "iron-road-fulmar",
+    "Scene": "WhalingStationRegion",
+    "Destination": "PortRemnantRegion",
+    "Name": "遗迹港",
+    "ArrivalSpawn": "ReturntoHibernia",
+    "Anchor": [
+      1141.7926,
+      16.5476,
+      1304.1772
+    ],
+    "Gate": [
+      1092.8812,
+      19.1961,
+      1279.0242
+    ],
+    "Outward": [
+      0.8893,
+      0,
+      0.4573
+    ],
+    "MinRootY": 7.196,
+    "ApproachY": 49.41,
+    "SourceTarget": "LighthouseBIronRoad",
+    "SourceSpawn": "LighthouseCave",
+    "Dlc": "DLC02"
   }
 ]

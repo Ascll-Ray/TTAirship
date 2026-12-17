@@ -108,15 +108,45 @@ public sealed partial class Mod
         if(!vaultReadOnlyMode && !SignalFlare.Registered)TryRegisterSignal();
     }
     static bool LiveHull()=>ready && !faulted && ship?.Root!=null && signalDescent==null && scene==GameManager.m_ActiveScene && voyage.Passage==null;
+    static (string Slot,string Scene,R4VoyageState State)? peekedVoyageState;
+    static partial void CheckSavedParkedCabinCuring(Vector3 worldPos,ref bool inSavedCabin)
+    {
+        if(GameManager.IsMainMenuActive() || GameManager.IsStoryMode())return;
+        string active=GameManager.m_ActiveScene;
+        if(string.IsNullOrEmpty(active))return;
+        R4VoyageState? source=null;
+        if(loaded){
+            source=voyage;
+        }else{
+            string slot=SaveGameSystem.GetCurrentSaveName();
+            if(string.IsNullOrEmpty(slot))return;
+            if(peekedVoyageState is {} cached && cached.Slot==slot && cached.Scene==active){
+                source=cached.State;
+            }else{
+                try{
+                    source=R4VoyageStore.Load(slot,active,loadingExistingSlot);
+                    peekedVoyageState=(slot,active,source);
+                }catch(IOException){return;}
+            }
+        }
+        if(source==null || source.Passage!=null)return;
+        if(source.SavedHullIn(active) is not {} saved || saved.Position is not {Length:3})return;
+        var data=AirshipAsset.PeekData(saved.InteriorVersion==14);
+        R4CabinShape.Prepare(data);
+        var hullRot=Quaternion.Euler(-saved.Pitch,saved.Yaw,0f);
+        var local=Quaternion.Inverse(hullRot)*(worldPos-V(saved.Position));
+        if(R4CabinShape.ContainsCabinCargo(local))inSavedCabin=true;
+    }
     static string RegionName(string region)
     {
-        var endpoints=R4AirRoutes.From(region);
+        var endpoints=R4AirRoutes.AllFrom(region);
         if(endpoints.Length==0)return region;
-        return endpoints[0].Id==R4AirRoutes.FerryId?L10n.Pick("巨釜岛港口","Port Remnant"):R4AirRoutes.Peer(endpoints[0]).DisplayName;
+        return R4AirRoutes.Peer(endpoints[0]).DisplayName;
     }
 
     static void LoadVoyage()
     {
+        peekedVoyageState=null;
         voyageSlot=SaveGameSystem.GetCurrentSaveName();
         if(string.IsNullOrEmpty(voyageSlot))return;
         voyage=R4VoyageStore.Load(voyageSlot,GameManager.m_ActiveScene,loadingExistingSlot);
@@ -172,6 +202,7 @@ public sealed partial class Mod
 
     static void ResetVoyage()
     {
+        peekedVoyageState=null;
         loadingExistingSlot=awaitingLatePlacement=false;voyageSlot="";retryVoyageLoad=0;
         R4NativeTravel.Cancel();R4IronRoad.Reset();voyage=new();RestoreCargoLedger(null);
         airways=Array.Empty<R4AirRoutes.Endpoint>();approachHint=nativePlacedRegion="";
@@ -188,6 +219,7 @@ public sealed partial class Mod
         scene=GameManager.m_ActiveScene;regionFrame=Time.frameCount;stablePlacementFrames=0;
         EnterCargoRegion(scene);
         R4IronRoad.Reset();
+        R4IronRoad.Refresh(scene);
         airways=R4AirRoutes.From(scene);approachHint="";ResetArrivalSearch();
         ClearDeferredGate();
         if(voyage.Passage!=null)return;
@@ -206,7 +238,7 @@ public sealed partial class Mod
     static void CheckAirway(Vector3 current)
     {
         if(voyage.Passage!=null)return;
-        if(deferredGate?.Id==R4AirRoutes.FerryId && !airways.Contains(deferredGate))ClearDeferredGate();
+        if(deferredGate!=null && !airways.Contains(deferredGate))ClearDeferredGate();
         if(airways.Length==0){approachHint="";return;}
         var center=N(current);
         var suppressed=voyage.Vessel?.SuppressedAirways;

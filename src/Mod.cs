@@ -6,7 +6,7 @@ using System.Reflection;
 using UnityEngine;
 using static TTAirship.AirshipAsset;
 
-[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.10","Local integration")]
+[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.11","Local integration")]
 [assembly:MelonGame("Hinterland","TheLongDark")]
 [assembly:MelonPriority(200)]
 namespace TTAirship;
@@ -176,8 +176,8 @@ public sealed partial class Mod:MelonMod
 
             ready=true;
             LoggerInstance.Msg(degradedSubsystems.Count==0
-                ? "Ready. Survival airship signal flare enabled (1.1.10)."
-                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.10).");
+                ? "Ready. Survival airship signal flare enabled (1.1.11)."
+                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.11).");
         } catch(Exception ex){EnterVaultReadOnlyMode(ex);}
     }
     void Patch(Type type,string method,string? prefix,string? postfix)=>PatchCore(type,method,prefix,postfix);
@@ -499,31 +499,43 @@ public sealed partial class Mod:MelonMod
         }
     }
     static bool IsPlayer(Collider c)=>player!=null&&(c.transform==player||c.transform.IsChildOf(player));
+    static partial void CheckHullColliderBlocksWallMount(AirshipAsset owner,Collider c,ref bool blocked)
+    {
+        int id=c.GetInstanceID();
+        blocked=owner.HitAction(c)!=null || owner.DoorHits.Contains(id) || owner.ChairHits.Contains(id);
+    }
     static readonly Func<Collider?,bool> outsideFlightObstacle=ExternalFlightObstacle;
-    static readonly Dictionary<int,(int Frame,bool Ignorable)> flightColliderCache=new();
+    static readonly Dictionary<int,(int Frame,byte Kind)> flightColliderCache=new();
     static bool External(Collider? c)=>c!=null&&ship!=null&&!ship.Owns(c)&&!IsPlayer(c)&&!c.transform.IsChildOf(ship.Root.transform)&&!DeckOwns(c.transform)&&!IsPlacementCollider(c);
     static bool IsNonObstacleItemCollider(Collider c)
     {
         if(c.gameObject.layer==vp_Layer.Gear)return true;
         int id=c.GetInstanceID();
         int frame=Time.frameCount;
-        if(flightColliderCache.TryGetValue(id,out var cached) && (cached.Ignorable || frame-cached.Frame<30))
-            return cached.Ignorable;
-        bool ignorable=R4CargoIdentity.Root(c.gameObject)!=null
-            || c.GetComponentInParent<GearItem>()!=null
-            || c.GetComponentInParent<CookingPotItem>()!=null
-            || c.GetComponentInParent<GearPlacePoint>()!=null
-            || c.GetComponentInParent<DecorationItem>()!=null
-            || c.GetComponentInParent<Il2CppTLD.Placement.Placeable>()!=null
-            || IsGearInDeckSlot(c.gameObject);
-        bool dynamicCabinProp=!ignorable && (c.GetComponentInParent<BreakDown>()!=null ||
-            (c.GetComponentInParent<Rigidbody>() is {} rb && !rb.isKinematic));
-        if(!dynamicCabinProp){
+        byte kind;
+        if(flightColliderCache.TryGetValue(id,out var cached) &&
+           (cached.Kind==1 ? frame-cached.Frame<120 : frame-cached.Frame<15)){
+            kind=cached.Kind;
+        }else{
+            bool ignorable=R4CargoIdentity.Root(c.gameObject)!=null
+                || c.GetComponentInParent<GearItem>()!=null
+                || c.GetComponentInParent<CookingPotItem>()!=null
+                || c.GetComponentInParent<GearPlacePoint>()!=null
+                || c.GetComponentInParent<DecorationItem>()!=null
+                || c.GetComponentInParent<Il2CppTLD.Placement.Placeable>()!=null
+                || IsGearInDeckSlot(c.gameObject);
+            if(ignorable){
+                kind=1;
+            }else{
+                bool dynamicCabinProp=c.GetComponentInParent<BreakDown>()!=null ||
+                    (c.GetComponentInParent<Rigidbody>() is {} rb && rb!=null && !rb.isKinematic);
+                kind=dynamicCabinProp ? (byte)2 : (byte)0;
+            }
             if(flightColliderCache.Count>4096)flightColliderCache.Clear();
-            flightColliderCache[id]=(frame,ignorable);
+            flightColliderCache[id]=(frame,kind);
         }
-        if(ignorable)return true;
-        if(dynamicCabinProp && ship?.Root!=null){
+        if(kind==1)return true;
+        if(kind==2 && ship?.Root!=null){
             var wb=c.bounds;
             if(wb.extents.sqrMagnitude<=4f &&
                R4CabinShape.ContainsCabinCargo(ship.Root.transform.InverseTransformPoint(wb.center)))

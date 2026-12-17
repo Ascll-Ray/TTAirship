@@ -104,13 +104,21 @@ public sealed partial class Mod
     internal static bool IsCabinCuringItem(EvolveItem? item)
     {
         if (!ready || faulted || vaultReadOnlyMode || item == null) return false;
-        var hull = ship ?? signalDescent?.Hull;
-        if (hull?.Root == null || !hull.Root.activeInHierarchy || scene != GameManager.m_ActiveScene || voyage.Passage != null)
-            return false;
         var gear = item.m_GearItem;
+        if (gear == null) gear = item.GetComponent<GearItem>();
         if (gear == null || gear.gameObject == null || !gear.gameObject.activeInHierarchy ||
             gear.m_InPlayerInventory || gear.m_InsideContainer || gear.m_IsInSatchel)
             return false;
+        if (hydratingCargo && hydratingCabinCuringPose) return true;
+        if (voyage.Passage != null) return false;
+
+        var hull = ship ?? signalDescent?.Hull;
+        if (hull?.Root == null || !hull.Root.activeInHierarchy || scene != GameManager.m_ActiveScene)
+        {
+            bool inSavedCabin = false;
+            CheckSavedParkedCabinCuring(item.transform.position, ref inSavedCabin);
+            return inSavedCabin;
+        }
 
         R4CabinShape.Prepare(hull.Data);
         var local = hull.Root.transform.InverseTransformPoint(item.transform.position);
@@ -121,10 +129,15 @@ public sealed partial class Mod
                deck.Held && R4CabinShape.ContainsCabinCargo(deck.LocalPosition);
     }
 
+    static partial void CheckSavedParkedCabinCuring(Vector3 worldPos, ref bool inSavedCabin);
+
     internal static bool ShouldDeferCabinEvolution(EvolveItem? item)
     {
         if (!ready || faulted || vaultReadOnlyMode) return false;
-        if (!hydratingCargo && !cargoRestorePending && signalDescent == null) return false;
+        if (!hydratingCargo && !cargoRestorePending && signalDescent == null &&
+            !SaveGameSystem.IsRestoreInProgress() &&
+            ship?.Root != null && ship.Root.activeInHierarchy && scene == GameManager.m_ActiveScene)
+            return false;
         return IsCabinCuringItem(item);
     }
 
@@ -132,7 +145,7 @@ public sealed partial class Mod
     {
         if (!ready || faulted || vaultReadOnlyMode || ship?.Root == null || scene != GameManager.m_ActiveScene || voyage.Passage != null)
             return null;
-        var rawGear = item?.m_GearItem;
+        var rawGear = item != null ? item.m_GearItem : null;
         if (rawGear == null || rawGear.gameObject == null || rawGear.m_InPlayerInventory || rawGear.m_InsideContainer || rawGear.m_IsInSatchel)
             return null;
 

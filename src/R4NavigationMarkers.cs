@@ -329,7 +329,7 @@ internal sealed partial class R4Navigation
         printLabels.Clear();
         if(z==liveZone){
             var title=string.IsNullOrEmpty(liveTitleKey)?z.Key:DisplayName(liveTitleKey,null,Layer.Other);
-            printLabels.Add(new PrintedLine(title,PixelPoint(165,20,TextDepth),24,310));
+            printLabels.Add(new PrintedLine(title,PixelPoint(215,20,TextDepth),24,410));
         }
         printLabels.Add(new PrintedLine(zoom==0?L10n.Pick("全幅","Full map"):zoom.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture)+"×",
             PixelPoint(974,18,LeaderDepth),23,80));

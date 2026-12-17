@@ -202,6 +202,7 @@ public sealed partial class Mod
             }
             cabinEnvironment.UpdateOcclusion(ship.DoorOpenFraction>0,ear,roomClosed);
         }catch(Exception error){soundInputs.Failed(error);cabinEnvironment.LeaveOcclusion();}
+        UpdateWildlifeNavBlockersState();
         double now=WorldHours(),minutes=Math.Max(0,(now-lastHours)*60);
         R4CabinEnvironment.SampleOutside(plant);
         boiler.Tick(now*60d);

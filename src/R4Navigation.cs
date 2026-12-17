@@ -284,6 +284,7 @@ internal sealed partial class R4Navigation
         if(scene!=active || current==null){
             if(scene!=active){
                 ClearSelection();
+                InvalidateLiveZone(active);
                 markersDirty=true;
                 nextSnapshot=0;
             }

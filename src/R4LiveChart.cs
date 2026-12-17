@@ -12,26 +12,43 @@ internal sealed partial class R4Navigation
     string? liveTitleKey;
     float nextLiveLookup;
     Texture2D? liveTerrain;
+    bool liveTerrainReady;
     AsyncOperationHandle<Texture2D>? liveBase,liveDetail;
     Rect detailArea;
 
+    internal void InvalidateLiveZone(string? activeScene=null)
+    {
+        if(liveZone!=null && !string.IsNullOrEmpty(activeScene) && string.Equals(liveZone.Key,activeScene,StringComparison.OrdinalIgnoreCase))return;
+        ReleaseLiveChart();
+        liveZone=null;liveTitleKey=null;liveTerrainReady=false;nextLiveLookup=0;
+    }
+
     Zone? FindLiveZone(Panel_Map? map,string? active,string? native)
     {
-        if(liveZone!=null)return liveZone;
+        if(liveZone!=null){
+            if(string.Equals(liveZone.Key,active,StringComparison.OrdinalIgnoreCase) ||
+               !string.IsNullOrEmpty(native) && string.Equals(liveZone.Key,native,StringComparison.OrdinalIgnoreCase))
+                return liveZone;
+            InvalidateLiveZone();
+        }
         if(map==null || string.IsNullOrEmpty(active) || Time.unscaledTime<nextLiveLookup)return null;
         nextLiveLookup=Time.unscaledTime+2;
         if(!GameManager.IsOutDoorsScene(active) || map.m_MapObjects==null)return null;
         foreach(var region in map.m_MapObjects){
             if(region==null || !(region.IsRegionMatch(active) || !string.IsNullOrEmpty(native) && region.IsRegionMatch(native)))continue;
             var root=region.m_RegionMapObject;
-            var fog=root?.GetComponentInChildren<FogOfWar>(true);
-            var widget=root?.GetComponent<UIWidget>();
+            if(root==null)continue;
+            var fog=root.GetComponentInChildren<FogOfWar>(true);
+            var widget=root.GetComponent<UIWidget>();
             if(fog==null || widget==null || string.IsNullOrEmpty(fog.m_MapBackgroundFilename))continue;
             var r=region.m_RadiusOfScene;var c=region.m_CenterOfScene;
             if(r.x<=0 || r.z<=0 || widget.width<=0 || widget.height<=0)continue;
             var detail=fog.m_ZoomDetailsUITexture;
-            if(detail==null)detail=root!.transform.Find("RegionDetailMap")?.GetComponent<UITexture>();
-            var pos=detail==null?Vector3.zero:root!.transform.InverseTransformPoint(detail.transform.position);
+            if(detail==null){
+                var detailTr=root.transform.Find("RegionDetailMap");
+                if(detailTr!=null)detail=detailTr.GetComponent<UITexture>();
+            }
+            var pos=detail==null?Vector3.zero:root.transform.InverseTransformPoint(detail.transform.position);
             float w=detail==null?1:detail.width*detail.transform.localScale.x/widget.width;
             float h=detail==null?1:detail.height*detail.transform.localScale.y/widget.height;
             detailArea=new Rect(.5f+pos.x/widget.width-w/2,.5f+pos.y/widget.height-h/2,w,h);
@@ -44,7 +61,8 @@ internal sealed partial class R4Navigation
                 ReleaseLiveChart();nextLiveLookup=Time.unscaledTime+30;
                 MelonLoader.MelonLogger.Warning($"飞艇未能取得原版地区图：{ex.Message}");return null;
             }
-            liveTitleKey=region.m_Zone?.ZoneNameId;
+            liveTitleKey=region.m_Zone!=null?region.m_Zone.ZoneNameId:null;
+            liveTerrainReady=false;
             liveZone=new(key,false,charts.Value.Zones.Values.First().MapRect,new[]{widget.width,widget.height},
                 new[]{c.x,c.z},new[]{r.x,r.z},region.m_Angle);
             return liveZone;
@@ -84,10 +102,10 @@ internal sealed partial class R4Navigation
                     pixels[i]=new Color32((byte)(83+102*grey/255),(byte)(79+98*grey/255),(byte)(67+86*grey/255),255);
                 }
             }
-            var sheet=Texture("本区原版地形",size,size,TextureFormat.RGBA32);
-            sheet.SetPixels32(pixels);sheet.Apply(true,true);
-            liveTerrain=sheet;
-            if(selectedChart==liveZone){chartInk.mainTexture=sheet;chartInk.color=Color.white;}
+            liveTerrain ??= Texture("本区原版地形",size,size,TextureFormat.RGBA32);
+            liveTerrain.SetPixels32(pixels);liveTerrain.Apply(true,false);
+            liveTerrainReady=true;
+            if(selectedChart==liveZone){chartInk.mainTexture=liveTerrain;chartInk.color=Color.white;}
         }catch(Exception ex){MelonLoader.MelonLogger.Warning($"飞艇地区图无法绘制：{ex.Message}");}
         finally{ReleaseLiveChart();}
     }

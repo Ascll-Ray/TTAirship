@@ -21,9 +21,7 @@ public sealed partial class Mod
         var asset=ship!;
         float bottomY=asset.Data.Bounds[0][1];
         if(nextArrivalPosition==null || arrivalEndpoint==null){
-            var endpoint=passage.Id==R4AirRoutes.FerryId
-                ? R4IronRoad.Arrival(scene,voyage.Region,player!)
-                : airways.Single(x=>x.Id==passage.Id && x.Destination==voyage.Region);
+            var endpoint=R4AirRoutes.AllFrom(scene).Single(x=>x.Id==passage.Id && x.Destination==voyage.Region);
             asset.SetRig("boarding.ladder",vessel.LadderPosition);
             asset.SetRig("thrust.tilt",vessel.Plant?.Tilt??0f);
             asset.SetRig("tail.rudder",0f);

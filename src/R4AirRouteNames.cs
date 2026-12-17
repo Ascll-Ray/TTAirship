@@ -31,6 +31,13 @@ internal static partial class R4AirRoutes
         "RiverValleyRegion" => "Hushed River Valley",
         "RuralRegion" => "Pleasant Valley",
         "TracksRegion" => "Broken Railroad",
+        "PortRemnantRegion" => "Port Remnant",
+        "IslandATrackSection1" => "Anna Island Track Section 1",
+        "IslandATrackSection2" => "Anna Island Track Section 2",
+        "IslandATrackSection3" => "Anna Island Track Section 3",
+        "IslandATrackSection4" => "Anna Island Track Section 4",
+        "IslandATrackSection5" => "Anna Island Track Section 5",
+        "IslandATrackSection6" => "Anna Island Track Section 6",
         MainlandPort => "Desolation Point",
         _ when fallbackName == "巨釜岛港口" => "Port Remnant",
         _ => fallbackName

@@ -25,6 +25,46 @@ public sealed partial class Mod
     internal static bool IsCabinWindowCollider(Collider? c)
         => c!=null && ship!=null && ship.Owns(c) && c.name.StartsWith("COL_CAB_Window_",StringComparison.Ordinal);
 
+    static partial void CheckHullColliderBlocksWallMount(AirshipAsset owner,Collider c,ref bool blocked);
+
+    static partial void CheckMountedCabinWall(Collider? surface,ref bool mounted)
+    {
+        if(surface!=null && ship!=null && IsCabinMountableWallCollider(ship,surface))
+            mounted=true;
+    }
+
+    internal static bool IsCabinMountableWallCollider(AirshipAsset? owner,Collider? c)
+    {
+        if(owner==null || owner.Root==null || c==null || c.isTrigger || !owner.Owns(c) || IsCabinWindowCollider(c))
+            return false;
+        string name=c.name;
+        if(name.StartsWith("COL_CAB_Floor_",StringComparison.Ordinal) ||
+           name.StartsWith("COL_CAB_Ceiling",StringComparison.Ordinal) ||
+           name.StartsWith("COL_EXT_",StringComparison.Ordinal) ||
+           name.StartsWith("COL_MOV_",StringComparison.Ordinal) ||
+           name.StartsWith("COL_HIT_",StringComparison.Ordinal) ||
+           name.StartsWith("COL_EQ_",StringComparison.Ordinal))
+            return false;
+        bool blocked=false;
+        CheckHullColliderBlocksWallMount(owner,c,ref blocked);
+        if(blocked)return false;
+        return name.StartsWith("COL_CAB_Wall_",StringComparison.Ordinal) ||
+               (name.StartsWith("R14 ",StringComparison.Ordinal) && c.transform.parent==owner.Root.transform);
+    }
+
+    internal static bool IsCabinMountableWallHit(RaycastHit hit)
+    {
+        if(PlacementShip is not {} owner || !IsCabinMountableWallCollider(owner,hit.collider) || hit.normal.sqrMagnitude<=1e-6f)
+            return false;
+        var hull=owner.Root.transform;
+        var n=hit.normal.normalized;
+        var localN=hull.InverseTransformDirection(n);
+        if(Math.Abs(localN.y)>.48f)return false;
+        R4CabinShape.Prepare(owner.Data);
+        return R4CabinShape.ContainsCabinCargo(hull.InverseTransformPoint(hit.point)) ||
+               R4CabinShape.ContainsCabinCargo(hull.InverseTransformPoint(hit.point+n*.03f));
+    }
+
     static partial void ResetCargoPlacement()
     {
         checkingPlacement=null;
@@ -143,7 +183,6 @@ public sealed partial class Mod
         var n=__0.normal.sqrMagnitude>1e-6f ? __0.normal.normalized : Vector3.forward;
         var planePoint=__0.point;
         var t=root.transform;
-        bool allowFloor=(__instance.m_PlaceRules & Il2CppTLD.Placement.PlaceMeshRules.AllowFloorPlacement)!=0;
         var owner=PlacementShip;
         // Orient custom wall mount first so its transformed Y/Z span matches how it hangs.
         bool changed=R14Furnishing.TryGetCustomWallMount(root,out var preOutward,out float preYaw,out _)
@@ -163,7 +202,7 @@ public sealed partial class Mod
                 }
             }
         }
-        if(ApplyWallMountAlignment(root,planePoint,n,allowFloor))changed=true;
+        if(ApplyWallMountAlignment(root,planePoint,n,allowFloorFallback:false))changed=true;
         else{
             float push=Vector3.Dot(planePoint-__0.point,n);
             if(push>.001f){
@@ -252,6 +291,108 @@ public sealed partial class Mod
         return !HasWorldOverlapExcludingWall(root,vh.collider);
     }
 
+    static bool BoundsOverlap(Bounds a,Bounds b)
+        => a.min.x<=b.max.x && a.max.x>=b.min.x && a.min.y<=b.max.y && a.max.y>=b.min.y && a.min.z<=b.max.z && a.max.z>=b.min.z;
+
+    static bool IsR14WallColliderName(string name)
+        => name.Contains("依隔断分色内衬",StringComparison.Ordinal)
+        || name.Contains("石墨青横梁漆",StringComparison.Ordinal)
+        || name.Contains("磨灰卷边钢",StringComparison.Ordinal)
+        || name.Contains("雾灰绿肩部漆钢",StringComparison.Ordinal)
+        || name.Contains("窗楣暖灰褐搪漆",StringComparison.Ordinal)
+        || name.Contains("住宅花纹壁纸",StringComparison.Ordinal)
+        || name.Contains("住宅马赛克",StringComparison.Ordinal)
+        || name.Contains("海松绿门漆",StringComparison.Ordinal)
+        || name.Contains("浅灰绿卫生搪瓷",StringComparison.Ordinal)
+        || name.Contains("左舷整面马赛克",StringComparison.Ordinal)
+        || name.Contains("原版住宅壁纸",StringComparison.Ordinal)
+        || name.Contains("马赛克砖",StringComparison.Ordinal)
+        || name.Contains("住宅壁纸",StringComparison.Ordinal);
+
+    static bool HasCabinWallMountConflict(AirshipAsset owner,GameObject root,RaycastHit vh)
+    {
+        int mask=PlayerManager.GetLayerMaskForPlacementPosition()|(1<<vp_Layer.Gear)|(1<<vp_Layer.InteractiveProp)|(1<<vp_Layer.Buildings)|1;
+        var t=root.transform;
+        var worldBounds=CargoBounds(root);
+        bool hasProbe=TryGetWallProbe(root,worldBounds,out var obbCenter,out var scaled);
+        Vector3 boxCenter,boxExtents;
+        Quaternion boxRot;
+        if(hasProbe){
+            boxCenter=obbCenter;
+            boxExtents=new Vector3(Mathf.Max(.002f,scaled.x-.002f),Mathf.Max(.002f,scaled.y-.002f),Mathf.Max(.002f,scaled.z-.002f));
+            boxRot=t.rotation;
+        }else{
+            if(worldBounds.size.sqrMagnitude<=1e-6f)return false;
+            boxCenter=worldBounds.center;
+            boxExtents=new Vector3(Mathf.Max(.002f,worldBounds.extents.x-.002f),
+                Mathf.Max(.002f,worldBounds.extents.y-.002f),
+                Mathf.Max(.002f,worldBounds.extents.z-.002f));
+            boxRot=Quaternion.identity;
+        }
+        var shrunkWorldBounds=new Bounds(worldBounds.center,
+            new Vector3(Mathf.Max(.002f,worldBounds.size.x-.024f),
+                Mathf.Max(.002f,worldBounds.size.y-.024f),
+                Mathf.Max(.002f,worldBounds.size.z-.024f)));
+        var localHitNormal=owner.Root.transform.InverseTransformDirection(vh.normal.normalized);
+        bool sideWallHit=Math.Abs(localHitNormal.x)>.6f;
+        bool crossWallHit=Math.Abs(localHitNormal.z)>.6f;
+        foreach(var c in Physics.OverlapBox(boxCenter,boxExtents,boxRot,mask,QueryTriggerInteraction.Collide)){
+            if(c==null || !c.enabled || c==vh.collider || c.transform.IsChildOf(t) ||
+                IsPlayer(c) || IsPlacementCollider(c))continue;
+            if(c.isTrigger){
+                if(owner.Owns(c)){
+                    bool trigBlocked=false;
+                    CheckHullColliderBlocksWallMount(owner,c,ref trigBlocked);
+                    if(trigBlocked)return true;
+                }
+                continue;
+            }
+            if(!owner.Owns(c))return true;
+            if(IsCabinWindowCollider(c))return true;
+            bool hullBlocked=false;
+            CheckHullColliderBlocksWallMount(owner,c,ref hullBlocked);
+            string name=c.name;
+            if(hullBlocked || name.StartsWith("COL_MOV_",StringComparison.Ordinal) ||
+               name.StartsWith("COL_HIT_",StringComparison.Ordinal) ||
+               name.StartsWith("COL_EQ_",StringComparison.Ordinal))
+                return true;
+            if(name.StartsWith("COL_EXT_",StringComparison.Ordinal))continue;
+            if(IsCabinMountableWallCollider(owner,c)){
+                if(name.StartsWith("COL_CAB_Wall_BedroomCross",StringComparison.Ordinal) ||
+                   name.StartsWith("COL_CAB_Wall_WashDivider",StringComparison.Ordinal) ||
+                   name.StartsWith("COL_CAB_Wall_AftEnd",StringComparison.Ordinal)){
+                    if(!crossWallHit && BoundsOverlap(shrunkWorldBounds,c.bounds))return true;
+                    continue;
+                }
+                if(name.StartsWith("COL_CAB_Wall_PortWindowBand",StringComparison.Ordinal) ||
+                   name.StartsWith("COL_CAB_Wall_StarboardWindowBand",StringComparison.Ordinal) ||
+                   name.StartsWith("COL_CAB_Wall_PortShoulder",StringComparison.Ordinal) ||
+                   name.StartsWith("COL_CAB_Wall_StarboardShoulder",StringComparison.Ordinal) ||
+                   name.StartsWith("COL_CAB_Wall_BedroomLong",StringComparison.Ordinal)){
+                    if(!sideWallHit && BoundsOverlap(shrunkWorldBounds,c.bounds))return true;
+                    continue;
+                }
+                if(name.StartsWith("R14 ",StringComparison.Ordinal) && IsR14WallColliderName(name))continue;
+                if(BoundsOverlap(shrunkWorldBounds,c.bounds))return true;
+                continue;
+            }
+            if(BoundsOverlap(shrunkWorldBounds,c.bounds))return true;
+        }
+        return false;
+    }
+
+    static bool CanValidateCabinWallMount(PlayerManager pm,AirshipAsset owner,GameObject root,RaycastHit? hit,bool overlapsDoor)
+    {
+        if(overlapsDoor || hit is not {} vh || vh.collider==null || !IsCabinMountableWallCollider(owner,vh.collider) || !PlayerManager.IsWall(vh))
+            return false;
+        if(pm.ObjectToPlaceOverlapsWithInteractiveProp())return false;
+        if(!TryGetWallPlacementShipBounds(owner,root,out var shipBounds))return false;
+        R4CabinShape.Prepare(owner.Data);
+        if(!R4CabinShape.ContainsCabinCargo(shipBounds.center))return false;
+        if(shipBounds.min.y<R4CabinShape.FloorAt(shipBounds.center)-.015f || shipBounds.max.y>4.72f)return false;
+        return !HasCabinWallMountConflict(owner,root,vh);
+    }
+
     static void CargoAfterPositionCheck(PlayerManager __instance,ref MeshLocationCategory __result)
     {
         var root=checkingPlacement;
@@ -266,13 +407,16 @@ public sealed partial class Mod
         Physics.SyncTransforms();
         var rules=__instance.m_PlaceRules;
         bool allowFloor=(rules & Il2CppTLD.Placement.PlaceMeshRules.AllowFloorPlacement)!=0;
-        bool wallOnly=(rules & Il2CppTLD.Placement.PlaceMeshRules.AllowWallPlacement)!=0 && !allowFloor;
+        bool canWall=(rules & Il2CppTLD.Placement.PlaceMeshRules.AllowWallPlacement)!=0;
+        bool wallOnly=canWall && !allowFloor;
         bool isCustomWall=R14Furnishing.TryGetCustomWallMount(root,out _,out _,out _);
-        if((wallOnly || isCustomWall) && !IsCabinWindowCollider(hit?.collider)){
+        bool aimingCabinWall=canWall && hit is {} awh && awh.collider!=null && owner.Owns(awh.collider) &&
+            !IsCabinWindowCollider(awh.collider) && PlayerManager.IsWall(awh);
+        if((wallOnly || isCustomWall || aimingCabinWall) && !IsCabinWindowCollider(hit?.collider)){
             bool stage2Adjusted=false;
             if(hit is {} wh && wh.collider!=null && owner.Owns(wh.collider) &&
                 PlayerManager.IsWall(wh) && wh.normal.sqrMagnitude>1e-6f){
-                if(ApplyWallMountAlignment(root,wh.point,wh.normal.normalized,allowFloor))
+                if(ApplyWallMountAlignment(root,wh.point,wh.normal.normalized,allowFloorFallback:false))
                     stage2Adjusted=true;
             }
             if(stage2Adjusted)Physics.SyncTransforms();
@@ -307,9 +451,21 @@ public sealed partial class Mod
                 __result=MeshLocationCategory.Invalid;
                 __instance.m_MeshLocationCategory=MeshLocationCategory.Invalid;
                 if(OptionalDockingControlsValidity)SetOptionalDockingNoRoom(true);
+            }else if(aimingCabinWall){
+                bool validCabinMount=CanValidateCabinWallMount(__instance,owner,root,hit,overlapsDoor);
+                if(!validCabinMount){
+                    __result=MeshLocationCategory.Invalid;
+                    __instance.m_MeshLocationCategory=MeshLocationCategory.Invalid;
+                    if(OptionalDockingControlsValidity)SetOptionalDockingNoRoom(true);
+                }else if(__result==MeshLocationCategory.Invalid || (OptionalDockingControlsValidity && OptionalDockingNoRoom)){
+                    if(OptionalDockingControlsValidity)SetOptionalDockingNoRoom(false);
+                    __result=MeshLocationCategory.Valid;
+                    __instance.m_MeshLocationCategory=MeshLocationCategory.Valid;
+                }
             }else if(stage2Adjusted){
                 if(OptionalDockingControlsValidity){
-                    if(OptionalDockingNoRoom && OptionalPlacementBlockedReason(__instance,root.transform,isDecor)==null){
+                    if(OptionalDockingNoRoom && !overlapsDoor && hit is {} dvh && dvh.collider!=null &&
+                        PlayerManager.IsWall(dvh) && OptionalPlacementBlockedReason(__instance,root.transform,isDecor)==null){
                         SetOptionalDockingNoRoom(false);
                         __result=MeshLocationCategory.Valid;
                         __instance.m_MeshLocationCategory=MeshLocationCategory.Valid;
@@ -350,7 +506,11 @@ public sealed partial class Mod
             chosen=observed is {Aboard:true} ? observed : null;
         }else{
             floor=FloorContact(root,bounds,PlacementFloorGap(owner,bounds,allowWall,.085f));
-            if(allowWall && hit is {} h && Math.Abs(h.normal.y)<=.45f && observed is {Aboard:true})
+            bool wallAimed=hit is {} h
+                ? Math.Abs(owner.Root.transform.InverseTransformDirection(h.normal).y)<=.50f
+                : deckItems.TryGetValue(root.GetInstanceID(),out var prevItem)
+                  && prevItem.Surface!=null && IsCabinMountableWallCollider(owner,prevItem.Surface);
+            if(allowWall && wallAimed && observed is {Aboard:true})
                 chosen=observed;
             else if(floor is {Aboard:true})chosen=floor;
             else if(observed is {Aboard:true})chosen=observed;
@@ -370,11 +530,12 @@ public sealed partial class Mod
     static bool FitsPlacementFace(Bounds bounds,RaycastHit hit,bool allowWall)
     {
         var n=hit.normal;
-        if(n.y<.45f && (!allowWall || Math.Abs(n.y)>.45f))return false;
+        var localN=PlacementShip?.Root is {} hullRoot ? hullRoot.transform.InverseTransformDirection(n) : n;
+        if(localN.y<.45f && (!allowWall || Math.Abs(localN.y)>.50f))return false;
         if(n.sqrMagnitude<.9f)return false;
         var half=bounds.extents;
         var d=bounds.center-hit.point;
-        float maxGap=allowWall && Math.Abs(n.y)<=.45f ? .26f : .12f;
+        float maxGap=allowWall && Math.Abs(localN.y)<=.50f ? .26f : .12f;
         float gap=Vector3.Dot(d,n)-(half.x*Math.Abs(n.x)+half.y*Math.Abs(n.y)+half.z*Math.Abs(n.z));
         return gap>=-.12f && gap<=maxGap &&
             Math.Abs(d.x)<=half.x+maxGap && Math.Abs(d.y)<=half.y+maxGap && Math.Abs(d.z)<=half.z+maxGap;

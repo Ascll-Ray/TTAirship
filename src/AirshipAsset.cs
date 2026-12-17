@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.Rendering;
 using UObject = UnityEngine.Object;
 
@@ -133,6 +134,8 @@ internal sealed partial class AirshipAsset : IDisposable
     readonly R4EngineBelt engineBelt;
     internal readonly R4CabinFixtures Fixtures;
     internal readonly R4Navigation Navigation;
+    readonly GameObject navBlockerRoot,boardingNavBlocker;
+    bool? navBlockersActive,boardingBlockerActive;
     internal string? HitAction(Collider c)
     {
         if(!actions.TryGetValue(c.GetInstanceID(),out var action))return null;
@@ -195,6 +198,7 @@ internal sealed partial class AirshipAsset : IDisposable
     internal static Vector3 V(float[] a) => new(a[0], a[1], a[2]);
     internal static float[] A(Vector3 v) => new[]{v.x,v.y,v.z};
     internal static Vector3 Offset(float[]? a) => a is {Length:3} ? V(a) : Vector3.zero;
+    internal static AssetData PeekData(bool furnished)=>Read(furnished);
     static AssetData Read(bool furnished)
     {
         if((furnished?cachedInterior:cached) is {} ready)return ready;
@@ -298,12 +302,46 @@ internal sealed partial class AirshipAsset : IDisposable
             actions.Add(doorwayId,"door");
             collisionIds.Add(doorwayId);
             flight = new R4FlightShape(Data,definitions,nodes);
+            navBlockerRoot = Child("R4_WildlifeNavBlocker",Root.transform);
+            AddNavBlocker(navBlockerRoot.transform,"CabinBody",new Vector3(0f,1.4f,1.5f),new Vector3(8.9f,6.0f,29.0f));
+            AddNavBlocker(navBlockerRoot.transform,"CockpitWide",new Vector3(0f,1.4f,18.0f),new Vector3(8.6f,6.0f,5.0f));
+            AddNavBlocker(navBlockerRoot.transform,"CockpitNose",new Vector3(0f,1.4f,22.8f),new Vector3(5.6f,6.0f,5.6f));
+            boardingNavBlocker = AddNavBlocker(navBlockerRoot.transform,"BoardingPlatform",new Vector3(-5.25f,-0.6f,14.25f),new Vector3(2.3f,6.2f,2.4f));
+            navBlockerRoot.SetActive(false);
+            boardingNavBlocker.SetActive(false);
             var body = Root.AddComponent<Rigidbody>();
             body.isKinematic = true;
             body.useGravity = false;
             body.interpolation = RigidbodyInterpolation.None;
             MelonLoader.MelonLogger.Msg($"R4 airship: {Data.Meshes.Length} material sections / {visuals.Count} renderers, {Data.Colliders.Length} authored collision objects, {Data.Blockers.Length} flight surface cells.");
         } catch { Dispose(); throw; }
+    }
+
+    static GameObject AddNavBlocker(Transform parent,string name,Vector3 center,Vector3 size)
+    {
+        var go = Child(name,parent);
+        var obstacle = go.AddComponent<NavMeshObstacle>();
+        obstacle.shape = NavMeshObstacleShape.Box;
+        obstacle.center = center;
+        obstacle.size = size;
+        obstacle.carving = true;
+        obstacle.carveOnlyStationary = true;
+        obstacle.carvingMoveThreshold = 0.5f;
+        obstacle.carvingTimeToStationary = 0.35f;
+        return go;
+    }
+
+    internal void UpdateWildlifeNavBlockers(bool stationary,bool boardingDeployed)
+    {
+        if(navBlockersActive != stationary){
+            navBlockersActive = stationary;
+            if(navBlockerRoot != null) navBlockerRoot.SetActive(stationary);
+        }
+        bool showPlatform = stationary && boardingDeployed;
+        if(boardingBlockerActive != showPlatform){
+            boardingBlockerActive = showPlatform;
+            if(boardingNavBlocker != null) boardingNavBlocker.SetActive(showPlatform);
+        }
     }
 
     static GameObject Child(string name,Transform parent)
