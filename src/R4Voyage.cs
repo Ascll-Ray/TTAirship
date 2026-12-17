@@ -70,9 +70,10 @@ public sealed partial class Mod
             if(!loaded || voyage.Passage!=null || voyage.SavedHullIn(region) is not {} saved)return;
             // Geometry can be built under the loading screen before a player or camera exists.
             StandbyHull(voyageSlot,saved.InteriorVersion==14);
+            var fpsCam=GameManager.GetVpFPSCamera();
             if(SaveGameSystem.IsRestoreInProgress() || Il2Cpp.SceneManager.IsLoading() ||
                GameManager.GetPlayerManagerComponent()==null || GameManager.GetPlayerObject()==null ||
-               GameManager.GetVpFPSCamera()?.GetCameraComponent()==null ||
+               fpsCam==null || fpsCam.GetCameraComponent()==null ||
                GameManager.GetTimeOfDayComponent()==null || GameManager.GetWeatherComponent()==null)return;
             EnterVoyageRegion();
         }catch(IOException ex) when(scene.Length==0){
@@ -203,6 +204,7 @@ public sealed partial class Mod
     static void ResetVoyage()
     {
         peekedVoyageState=null;
+        ReleaseMapLocation();
         loadingExistingSlot=awaitingLatePlacement=false;voyageSlot="";retryVoyageLoad=0;
         R4NativeTravel.Cancel();R4IronRoad.Reset();voyage=new();RestoreCargoLedger(null);
         airways=Array.Empty<R4AirRoutes.Endpoint>();approachHint=nativePlacedRegion="";
@@ -215,6 +217,7 @@ public sealed partial class Mod
     {
         if(!BindPlayer() || fps!.GetCameraComponent()==null)return;
         if(scene.Length>0 && voyage.Passage==null && voyage.ParkedIn(scene) is {} parked)parked.Aboard=false;
+        ReleaseMapLocation();
         DisposeShip();buildingArrival=null;cargoRestorePending=false;
         scene=GameManager.m_ActiveScene;regionFrame=Time.frameCount;stablePlacementFrames=0;
         EnterCargoRegion(scene);
@@ -259,8 +262,11 @@ public sealed partial class Mod
         if(endpoint==null)return;
         if(deferredGate!=null && Time.unscaledTime<nextGateRetry)return;
         if(!RidingHull()){ClearDeferredGate();return;}
-        boiler?.ClosePanels();
-        if(!CloseMapForPassage() || Paused())return;
+        if(Paused())return;
+        if((GameManager.GetRestComponent() is {} rest && rest!=null && rest.IsSleeping()) ||
+           (GameManager.GetPassTime() is {} pt && pt!=null && pt.IsPassingTime()) ||
+           (GameManager.GetTimeOfDayComponent() is {} tod && tod!=null && tod.IsTimeLapseActive()))
+            return;
         DepartAirway(endpoint,R4AirRoutes.LateralOffset(endpoint,center));
     }
 
@@ -283,8 +289,24 @@ public sealed partial class Mod
     {
         var hull=ship!.Root.transform;
         try{
-            string slot=R4NativeTravel.CheckDeparture(endpoint);
+            string slot;
+            try{slot=R4NativeTravel.CheckDeparture(endpoint);}
+            catch(InvalidOperationException ex){DeferGate(endpoint,ex.Message,retry:false);return;}
+            var pm=GameManager.GetPlayerManagerComponent();
+            if(pm!=null && (pm.m_ObjectToPlace!=null || pm.m_InspectModeActive)){
+                DeferGate(endpoint,L10n.Pick("请先完成或取消手头物品的摆放或检视。","Finish or cancel placing/inspecting the current item first."));
+                return;
+            }
+            var safehouse=GameManager.GetSafehouseManager();
+            if(safehouse!=null && safehouse.IsCustomizing()){
+                if(!safehouse.TryStopCustomizing() || safehouse.IsCustomizing()){
+                    DeferGate(endpoint,L10n.Pick("请先按 Y 退出安全屋装修模式。","Press Y to exit safehouse customization before crossing."));
+                    return;
+                }
+            }
             if(R4NativeTravel.WaitingReason() is {} waiting){DeferGate(endpoint,waiting);return;}
+            boiler?.ClosePanels();
+            if(!CloseMapForPassage())return;
             var passage=new R4Passage{Id=endpoint.Id,Destination=endpoint.Destination,Lateral=lateral,Height=hull.position.y-endpoint.Gate.Y,
                 HeadingOffset=Mathf.DeltaAngle(Bearing(U(endpoint.Outward)),hull.eulerAngles.y)};
             var state=CaptureDepartureState(passage,true);
@@ -292,7 +314,7 @@ public sealed partial class Mod
             if(chartFocused)CloseChartFocus();
             voyage.Begin(scene,state,passage);
             issuedTravel=true;departureSealed=false;nativePlacedRegion="";approachHint="";cockpit.Release();
-            RestoreWeaponMask();RestoreDeckAntialiasing();ship.Fixtures.ReleaseWindowGlow();chimneySteam?.Clear();
+            RestoreWeaponMask();RestoreDeckAntialiasing();ship.Fixtures.ReleaseWindowGlow();chimneySteam?.Clear();audio?.SetPaused(true);
             R4NativeTravel.Start(endpoint,R4AirRoutes.DestinationSpawn(endpoint),slot,()=>SealDeparture(passage),
                 reason=>DepartureFailed(endpoint,reason));
             if(voyage.Passage!=null && deferredGate==null)Notice(string.Format(L10n.Pick("飞往{0}。","Flying to {0}."),endpoint.DisplayName));

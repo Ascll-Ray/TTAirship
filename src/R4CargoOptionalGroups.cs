@@ -213,7 +213,7 @@ public sealed partial class Mod
         if(item.Parts!=0)return;
         if(!cancelled && ship!=null && item.Root!=null){
             var pm=Il2Cpp.GameManager.GetPlayerManagerComponent();
-            if(pm!=null && pm.m_PendingMeshPlacement && !pm.m_PlacedMesh && pm.m_ObjectToPlace is {} primary && primary!=item.Root){
+            if(pm!=null && pm.m_PendingMeshPlacement && !pm.m_PlacedMesh && pm.m_ObjectToPlace is {} primary && primary!=null && primary!=item.Root){
                 // PerfectPlacement commits riders/groups at AttemptToPlaceMesh, 0.25s before
                 // PlaceMeshInWorld commits the primary support into deckItems. Hold relative poses
                 // across the pending climb and settle bottom-to-top on ExitMeshPlacement.

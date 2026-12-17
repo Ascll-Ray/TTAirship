@@ -19,6 +19,13 @@ internal static class R4UnityAudioEnabler
         checkedEarly = true;
         try
         {
+            if (AppDomain.CurrentDomain.GetData("TTAirship.AudioOutcome") is int pluginOutcome &&
+                Enum.IsDefined(typeof(AudioEnableOutcome), pluginOutcome) &&
+                (AudioEnableOutcome)pluginOutcome == AudioEnableOutcome.PatchedThisBoot)
+            {
+                Outcome = AudioEnableOutcome.PatchedThisBoot;
+                return;
+            }
             string ggmPath = R4GlobalAudioPatcher.ResolveGlobalGameManagersPath();
             Outcome = R4GlobalAudioPatcher.PatchFileIfDisabled(ggmPath, "[TTAirship]", null, static msg => MelonLogger.Msg(msg));
         }

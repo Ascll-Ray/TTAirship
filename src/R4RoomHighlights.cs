@@ -38,6 +38,7 @@ internal sealed class R4RoomHighlights : IDisposable
     float lastNight=-1;
     float night;
     float exteriorLightStrength;
+    int currentTone=1;
     string? waiting;
 
     internal static void Preload()
@@ -93,12 +94,13 @@ internal sealed class R4RoomHighlights : IDisposable
         screenTriangle.uv=new Vector2[3];
         screenTriangle.triangles=new[]{0,1,2};screenTriangle.UploadMeshData(true);
         blurMaterial.SetTextureScale("_MainTex",Vector2.zero);
-        displayMaterial.SetTextureScale("_MainTex",Vector2.zero);
+        displayMaterial.SetTextureScale("_MainTex",new Vector2(currentTone,0f));
         own(displayMaterial);
         own(maskMaterial);
         own(blurMaterial);
         foreach(var surface in windowSurfaces){
             var spill=new Material(shader){mainTexture=surface.Paint,hideFlags=HideFlags.DontUnloadUnusedAsset};
+            spill.SetTextureScale("_MainTex",new Vector2(currentTone,1f));
             own(spill);
             hull.Add((surface.Geometry,spill));
         }
@@ -129,6 +131,17 @@ internal sealed class R4RoomHighlights : IDisposable
     }
 
     internal void SetPower(int i,bool on)=>power=on ? power|(1<<i) : power&~(1<<i);
+
+    internal void SetTone(int tone)
+    {
+        tone=Math.Clamp(tone,0,2);
+        if(tone==currentTone)return;
+        currentTone=tone;
+        displayMaterial?.SetTextureScale("_MainTex",new Vector2(tone,0f));
+        foreach(var surface in hull)surface.Spill.SetTextureScale("_MainTex",new Vector2(tone,1f));
+        recordedPower=-1;
+        ground?.SetTone(tone);
+    }
 
     internal void PrepareGround(Camera? view,AirshipAsset ship)=>ground?.Prepare(view,power,ship,exteriorLightStrength);
 

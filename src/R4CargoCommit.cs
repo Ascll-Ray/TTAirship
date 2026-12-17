@@ -613,7 +613,7 @@ public sealed partial class Mod
     static partial void CarryPendingPlacement()
     {
         var manager=GameManager.GetPlayerManagerComponent();
-        if(manager?.m_ObjectToPlace!=null)ClearOptionalPlacementContact();
+        if(manager!=null && manager.m_ObjectToPlace!=null)ClearOptionalPlacementContact();
         var owner=PlacementShip;
         if(owner==null || manager==null)return;
         if(pendingSlotPlacement is {} slotAnchor){

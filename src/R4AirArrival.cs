@@ -95,6 +95,10 @@ public sealed partial class Mod
         position.y=safeMinY+96f;
         if(SurfaceBelow(new Vector3(position.x,position.y+260f,position.z),380f,out var highGround))
             position.y=Mathf.Max(position.y,highGround.point.y-bottomY+20f);
+        for(int lift=0;lift<12;lift++){
+            var cand=position+Vector3.up*(lift*20f);
+            if(ClearPose(cand,rotation,Vector3.zero)){position=cand;break;}
+        }
         ResetArrivalSearch();
         return true;
     }

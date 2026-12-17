@@ -151,9 +151,9 @@ public sealed partial class Mod
         var list = mgr.m_GlobalSDFInstances;
         if (list == null || list.Count == 0) return;
 
-        var shipRoot = ship?.Root?.transform;
-        var standbyRoot = standbyHull?.Root?.transform;
-        var signalRoot = signalDescent?.Hull?.Root?.transform;
+        var shipRoot = ship != null && ship.Root != null ? ship.Root.transform : null;
+        var standbyRoot = standbyHull != null && standbyHull.Root != null ? standbyHull.Root.transform : null;
+        var signalRoot = signalDescent != null && signalDescent.Hull.Root != null ? signalDescent.Hull.Root.transform : null;
 
         int removed = 0;
         for (int i = list.Count - 1; i >= 0; i--)

@@ -175,7 +175,7 @@ internal sealed partial class R4CargoPayload
     {
         if(root==null || ContainsWaitingBin(root))return true;
         try{
-            if(root.GetComponent<Placeable>() is {} pl && pl.Serialize()?.m_InProgress!=null)return true;
+            if(root.GetComponent<Placeable>() is {} pl && pl!=null && pl.Serialize()?.m_InProgress!=null)return true;
             foreach(var g in root.GetComponentsInChildren<GearItem>(true))if(g!=null && g.gameObject!=root)return true;
             foreach(var p in root.GetComponentsInChildren<Placeable>(true))if(p!=null && p.gameObject!=root)return true;
             foreach(var d in root.GetComponentsInChildren<DecorationItem>(true))
@@ -668,8 +668,21 @@ internal sealed partial class R4CargoPayload
             if(slotData.StartsWith("dummy:",StringComparison.Ordinal) && point.m_FireToAttach!=null && point.m_FireToAttach.IsBurning()){
                 gearItem.transform.SetPositionAndRotation(point.transform.position,point.transform.rotation);
                 point.ItemPlaced(null,gearItem);
-                if(point.GetPlacedGear()?.m_CookingPotItem is {} spawnedDummy && spawnedDummy.IsDummyPot())
+                var placed=point.GetPlacedGear();
+                var spawnedDummy=placed!=null?placed.m_CookingPotItem:null;
+                if(spawnedDummy!=null && spawnedDummy.IsDummyPot())
                     ApplyDummyPotProgress(spawnedDummy,slotData);
+            }else if(slotData.StartsWith("dummy:",StringComparison.Ordinal)){
+                GearItem? cookedResult=null;
+                TryResolveBurntOutDummyPot(point,gearItem,slotData,ref cookedResult);
+                var targetGear=cookedResult!=null?cookedResult:gearItem;
+                try{
+                    point.PlaceGear(targetGear,true);
+                    if(cookedResult!=null && cookedResult!=gearItem)GearManager.DestroyGearObject(gearItem);
+                }catch{
+                    if(cookedResult!=null && cookedResult!=gearItem)DiscardCreated(cookedResult.gameObject);
+                    throw;
+                }
             }else{
                 point.PlaceGear(gearItem,true);
             }
@@ -677,14 +690,21 @@ internal sealed partial class R4CargoPayload
         catch {if(go!=previous)DiscardCreated(go);throw;}
     }
 
+    static partial void AdjustDummyPotProgress(CookingPotItem dummy,string slotData,CookingPotItemSaveDataProxy proxy,ref bool handled);
+    static partial void TryResolveBurntOutDummyPot(GearPlacePoint point,GearItem rawGear,string slotData,ref GearItem? cookedResult);
+
     static void ApplyDummyPotProgress(CookingPotItem dummy,string slotData)
     {
         if(!slotData.StartsWith("dummy:",StringComparison.Ordinal))return;
         try{
             var proxy=Utils.DeserializeObject<CookingPotItemSaveDataProxy>(slotData["dummy:".Length..]);
             if(proxy!=null){
-                dummy.m_CookingElapsedHours=proxy.m_CookingElapsedHours;
-                dummy.m_GracePeriodElapsedHours=proxy.m_GracePeriodElapsedHours;
+                bool handled=false;
+                AdjustDummyPotProgress(dummy,slotData,proxy,ref handled);
+                if(!handled){
+                    dummy.m_CookingElapsedHours=proxy.m_CookingElapsedHours;
+                    dummy.m_GracePeriodElapsedHours=proxy.m_GracePeriodElapsedHours;
+                }
             }
         }catch{}
     }
@@ -817,7 +837,7 @@ internal sealed partial class R4CargoPayload
     {
         var gear=Utils.DeserializeObject<GearItemSaveDataProxy>(Body);
         gear.m_Position=pos;gear.m_Rotation=rot;
-        if(socket?.m_FireToAttach is {} fire && !string.IsNullOrEmpty(gear.m_CookingPotItemSerialized)){
+        if(socket!=null && socket.m_FireToAttach is {} fire && fire!=null && !string.IsNullOrEmpty(gear.m_CookingPotItemSerialized)){
             var state=Utils.DeserializeObject<CookingPotItemSaveDataProxy>(gear.m_CookingPotItemSerialized);
             var id=ObjectGuid.MaybeGetGuidFromGameObject(fire.gameObject);
             if(string.IsNullOrEmpty(id)){
@@ -840,7 +860,7 @@ internal sealed partial class R4CargoPayload
             return;
         }
         var present=PdidTable.GetGameObject(row.Key.Id);
-        bool reuse=present!=null && (present==previous?.gameObject || present.transform.IsChildOf(pot.transform));
+        bool reuse=present!=null && ((previous!=null && present==previous.gameObject) || present.transform.IsChildOf(pot.transform));
         if(present!=null && !reuse)throw new InvalidDataException("锅中食材身份已被占用 "+row.Key.Name);
         var t=pot.transform;
         GameObject? food=null;
@@ -850,7 +870,8 @@ internal sealed partial class R4CargoPayload
             }else food=row.Item.Restore(row.Key,t.position,t.rotation);
             // Uses the game's load path to parent/hide the ingredient and update the pot mesh.
             pot.FindGearItemBeingCooked(row.Key.Id);
-            if(pot.m_GearItemBeingCooked?.gameObject!=food)
+            var placedFood=pot.m_GearItemBeingCooked;
+            if(placedFood==null || placedFood.gameObject!=food)
                 throw new InvalidDataException("原版未找到锅中食材 "+row.Key.Name);
             pot.m_GearItemGUIDFromDeserialize="";
             if(previous!=null && previous.gameObject!=food && previous.transform.IsChildOf(t))

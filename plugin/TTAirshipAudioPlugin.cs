@@ -1,6 +1,6 @@
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(TTAirship.TTAirshipAudioPlugin), "TTAirshipAudio", "1.1.11", "Local integration")]
+[assembly: MelonInfo(typeof(TTAirship.TTAirshipAudioPlugin), "TTAirshipAudio", "1.1.12", "Local integration")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TTAirship;
@@ -12,7 +12,9 @@ public sealed class TTAirshipAudioPlugin : MelonPlugin
         try
         {
             string ggmPath = R4GlobalAudioPatcher.ResolveGlobalGameManagersPath();
-            R4GlobalAudioPatcher.PatchFileIfDisabled(ggmPath, "[TTAirshipAudio]", null, static msg => MelonLogger.Msg(msg));
+            var outcome = R4GlobalAudioPatcher.PatchFileIfDisabled(ggmPath, "[TTAirshipAudio]", null, static msg => MelonLogger.Msg(msg));
+            if (outcome == AudioEnableOutcome.PatchedThisBoot)
+                AppDomain.CurrentDomain.SetData("TTAirship.AudioOutcome", (int)outcome);
         }
         catch (Exception ex)
         {

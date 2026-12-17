@@ -92,7 +92,8 @@ public sealed partial class Mod
 
             if(!InputManager.GetOpenMapPressed(GameManager.Instance()) || GameManager.m_BlockNonMovementInput
                 || Paused() || boiler?.Busy==true || owner.GetControlMode()!=PlayerControlMode.Locked)return false;
-            var map=nativeMap=InterfaceManager.GetPanel<Panel_Map>();
+            var map=nativeMap=InterfaceManager.GetPanel<Panel_Map>()
+                ??InterfaceManager.LoadPanel(Il2CppInterop.Runtime.Il2CppType.Of<Panel_Map>())?.TryCast<Panel_Map>();
             if(map==null)return false;
             cockpit.Release();
             pilotMapFrame=Time.frameCount;

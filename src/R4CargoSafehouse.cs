@@ -9,12 +9,15 @@ public sealed partial class Mod
     internal static R4CabinEnvironment? CargoCabin => cabinEnvironment;
     internal static bool CanCloseCabinEdit => WorldReady() && scene==GameManager.m_ActiveScene
         && GameManager.GetPlayerManagerComponent()?.PlayerIsDead()==false;
+    static partial void CheckOtherInteriorActive(ref bool active);
+    internal static bool IsOtherInteriorActive(){bool active=false;CheckOtherInteriorActive(ref active);return active;}
+    static partial void ResetCargoSafehouse() => R4CargoSafehouse.Reset();
 }
 
 internal sealed partial class R4CabinEnvironment
 {
     internal bool CargoRoomActive => shipRoot!=null && space!=null && registeredPlayer!=null &&
-        registeredPlayer.m_IndoorSpaceTrigger==space;
+        (registeredPlayer.m_IndoorSpaceTrigger==space || !Mod.IsOtherInteriorActive());
     internal bool ContainsCargoPoint(Vector3 world) => shipRoot!=null && R4CabinShape.Contains(shipRoot.InverseTransformPoint(world));
     internal bool ContainsCabinCargoPoint(Vector3 world) => shipRoot!=null && R4CabinShape.ContainsCabinCargo(shipRoot.InverseTransformPoint(world));
     internal bool IsCabinFurniture(DecorationItem item) => shipRoot!=null && item!=null && !item.transform.IsChildOf(shipRoot)
@@ -27,7 +30,15 @@ internal sealed partial class R4CabinEnvironment
 internal static class R4CargoSafehouse
 {
     static R4CabinEnvironment? editing;
-    internal static bool EditingCabin=>editing?.CargoRoomActive==true;
+    internal static bool EditingCabin
+    {
+        get
+        {
+            if(editing!=null && !editing.CargoRoomActive)editing=null;
+            return editing!=null;
+        }
+    }
+    internal static void Reset() => editing=null;
 
     internal static void Install(HarmonyLib.Harmony harmony)
     {
@@ -113,13 +124,13 @@ internal static class R4CargoSafehouse
 
     static void DecorationEnabled(DecorationItem __instance,ref bool __result)
     {
-        if(__result && editing!=null && !editing.IsCabinFurniture(__instance))__result=false;
+        if(__result && EditingCabin && !editing!.IsCabinFurniture(__instance))__result=false;
     }
-    static bool CanHighlightDecoration(DecorationItem __instance)=>editing==null || editing.IsCabinFurniture(__instance);
+    static bool CanHighlightDecoration(DecorationItem __instance)=>!EditingCabin || editing!.IsCabinFurniture(__instance);
 
     static bool CanOperateDecoration(DecorationItem __instance,ref bool __result)
     {
-        if(editing==null || editing.IsCabinFurniture(__instance))return true;
+        if(!EditingCabin || editing!.IsCabinFurniture(__instance))return true;
         __result=false;
         return false;
     }

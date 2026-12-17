@@ -452,6 +452,11 @@ public sealed partial class Mod
         if((state.ClimbedLadder!="outside" && state.ClimbedLadder!="boiler")||!float.IsFinite(state.ClimbMetres))return;
         bool outside=state.ClimbedLadder=="outside";
         if(outside && (!ladderDown || ladderPosition<PlatformOut-.001f)){
+            if(!OutsideFoot(out _,out _)){
+                climbing=Ladder.None;
+                MovePlayerFeet(ship!.Root.transform.TransformPoint(AirshipAsset.V(ship.Data.EntryFeet)));
+                return;
+            }
             // Restore() already positioned the player at the saved local feet.
             LetGoOutside();
             return;
@@ -472,6 +477,11 @@ public sealed partial class Mod
             return;
         }
         if(!RoomToStand(destination,.30f,true) || (Feet()-destination).sqrMagnitude>1.4f*1.4f){
+            if(!OutsideFoot(out _,out _)){
+                climbing=Ladder.None;
+                MovePlayerFeet(ship!.Root.transform.TransformPoint(AirshipAsset.V(ship.Data.EntryFeet)));
+                return;
+            }
             LetGoOutside();return;
         }
         MovePlayerFeet(destination,clearance:0);

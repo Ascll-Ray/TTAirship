@@ -148,7 +148,7 @@ internal sealed partial class R4CargoPayload
             child.SetActive(false);
         }catch{
             if(child!=null){
-                if(adding && (StillIn(bin,child) || bin.m_Items?.ToArray().Any(i=>i.m_GearItem?.gameObject==child)==true))return;
+                if(adding && (StillIn(bin,child) || (bin.m_Items!=null && bin.m_Items.ToArray().Any(i=>i!=null && i.m_GearItem!=null && i.m_GearItem.gameObject==child))))return;
                 if(reuse && !StillIn(bin,child))bin.AddDecorationItem(child.GetComponent<DecorationItem>());
                 if(!reuse && !StillIn(bin,child))DiscardCreated(child);
             }

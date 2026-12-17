@@ -82,7 +82,7 @@ internal sealed class R4LampDisplay
             bool needsPaint=next!=Lens.Grey || !useTexturedGrey;
             if(shown==next && appliedMaterial!=null && (!needsPaint || appliedPaint!=null))return;
             if(renderer==null)throw new InvalidOperationException("Warning lamp renderer is unavailable.");
-            if(grey is null){
+            if(grey==null){
                 var original=renderer.sharedMaterial;
                 if(original==null)throw new InvalidOperationException("Warning lamp lens material is unavailable.");
                 // The original ship-owned lens is detached while the warning is lit.

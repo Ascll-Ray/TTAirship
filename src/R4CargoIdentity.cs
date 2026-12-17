@@ -145,7 +145,7 @@ internal static class R4CargoIdentity
         return true;
     }
 
-    internal static string? BakedPath(Transform node)
+    internal static string? BakedPath(Transform node,Dictionary<string,GameObject[]>? sceneRoots=null)
     {
         var path=new Stack<string>();
         for(Transform? part=node;part!=null;part=part.parent){
@@ -157,7 +157,14 @@ internal static class R4CargoIdentity
                 for(int i=0;i<part.GetSiblingIndex();i++)
                     if(parent.GetChild(i).name==name)index++;
             }else{
-                foreach(var root in part.gameObject.scene.GetRootGameObjects()){
+                var sc=part.gameObject.scene;
+                GameObject[] roots;
+                if(sceneRoots!=null){
+                    string sname=sc.name??"";
+                    if(!sceneRoots.TryGetValue(sname,out roots!))
+                        roots=sceneRoots[sname]=sc.GetRootGameObjects();
+                }else roots=sc.GetRootGameObjects();
+                foreach(var root in roots){
                     if(root==part.gameObject)break;
                     if(root.name==name)index++;
                 }

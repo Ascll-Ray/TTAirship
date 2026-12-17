@@ -257,8 +257,17 @@ public sealed partial class Mod
     static bool IsExternalWorldFloor(CargoContact? contact)
         => contact is {Aboard:false} ext && R4CargoIdentity.Root(ext.Surface.gameObject)==null;
 
+    static bool CanWallMountCargo(GameObject root)
+    {
+        if(R14Furnishing.TryGetCustomWallMount(root,out _,out _,out _))return true;
+        var decor=root.GetComponent<DecorationItem>();
+        return decor!=null && (decor.m_PlacementRules & Il2CppTLD.Placement.PlaceMeshRules.AllowWallPlacement)!=0;
+    }
+
     static CargoContact? SupportedCargo(GameObject root,bool allowWall,float floorGap=.11f,bool allowCabinFallback=false,bool preferWall=false)
     {
+        bool isFurniture=allowWall;
+        allowWall&=CanWallMountCargo(root);
         var item=root.transform;var t=ship!.Root.transform;
         var envelope=R4CabinShape.Envelope;envelope.Expand(new Vector3(9,4,5));
         if(!envelope.Contains(t.InverseTransformPoint(item.position)))return null;
@@ -273,7 +282,7 @@ public sealed partial class Mod
                 return new(ship!.HullSupport,null,true,0);
             return null;
         }
-        var floor=FloorContact(root,bounds,PlacementFloorGap(ship!,bounds,allowWall,floorGap));
+        var floor=FloorContact(root,bounds,PlacementFloorGap(ship!,bounds,isFurniture,floorGap));
         if(floor is {Aboard:true})return floor;
         if(allowWall && inCabin){
             var wall=WallContact(root,bounds);
@@ -917,7 +926,7 @@ public sealed partial class Mod
                 return;
             }
         }
-        var original=SupportedCargo(root,item.Pose.Key.Kind is "decoration" or "placeable",.015f);
+        var original=SupportedCargo(root,false,.015f);
         if(original.HasValue){
             // Vanilla breakdown may already have lowered this surface object.
             if((root.transform.position-item.LastPosition).sqrMagnitude>.000001f ||
@@ -1168,6 +1177,7 @@ public sealed partial class Mod
         StartInterior(Array.Empty<int>());
         ResetOptionalCargoGroups();
         ResetCargoPlacement();
+        ResetCargoSafehouse();
         foreach(var item in deckItems.Values)if(!item.Held)item.Release();
         deckItems.Clear();missingCargo.Clear();deferredNativeCargo.Clear();settlingCargo.Clear();deckScanUntil=0;
         looseProps.Clear();changedSupports.Clear();checkStandingItems.Clear();supportAuditAt=0;
@@ -1177,6 +1187,7 @@ public sealed partial class Mod
         ClearCargoSlotHooks();
     }
     static partial void ResetCargoPlacement();
+    static partial void ResetCargoSafehouse();
     static partial void CarryPendingPlacement();
     static partial void TryAttachUntouchedFactoryPotToStove();
     static partial void PruneNestedDeckItems();

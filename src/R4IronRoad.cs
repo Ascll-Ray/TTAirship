@@ -49,12 +49,16 @@ internal static class R4IronRoad
         dlc02Config = null;
         nextRefresh = 0;
         R4AirRoutes.SetIronRoadEnabled(false);
+        R4AirRoutes.SetFarTerritoryEnabled(true);
     }
 
     internal static bool Refresh(string scene)
     {
         if (Time.unscaledTime < nextRefresh) return false;
         nextRefresh = Time.unscaledTime + 2f;
-        return R4AirRoutes.SetIronRoadEnabled(ContentAvailable("DLC02"));
+        var content = OptionalContentManager.Instance;
+        if (content == null || !content.IsReadyToBeUsed) return false;
+        return R4AirRoutes.SetIronRoadEnabled(ContentAvailable("DLC02")) |
+               R4AirRoutes.SetFarTerritoryEnabled(ContentAvailable("DLC01"));
     }
 }

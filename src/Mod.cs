@@ -6,7 +6,7 @@ using System.Reflection;
 using UnityEngine;
 using static TTAirship.AirshipAsset;
 
-[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.11","Local integration")]
+[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.12","Local integration")]
 [assembly:MelonGame("Hinterland","TheLongDark")]
 [assembly:MelonPriority(200)]
 namespace TTAirship;
@@ -176,8 +176,8 @@ public sealed partial class Mod:MelonMod
 
             ready=true;
             LoggerInstance.Msg(degradedSubsystems.Count==0
-                ? "Ready. Survival airship signal flare enabled (1.1.11)."
-                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.11).");
+                ? "Ready. Survival airship signal flare enabled (1.1.12)."
+                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.12).");
         } catch(Exception ex){EnterVaultReadOnlyMode(ex);}
     }
     void Patch(Type type,string method,string? prefix,string? postfix)=>PatchCore(type,method,prefix,postfix);
@@ -260,7 +260,7 @@ public sealed partial class Mod:MelonMod
             if(GameManager.IsMainMenuActive()){
                 R4UnityAudioEnabler.ClearBanner();
                 ResetVaultSessionState();
-                if(ship!=null||standbyHull!=null||loaded||faulted)Reset();
+                if(ship!=null||standbyHull!=null||loaded||faulted||loadingExistingSlot||peekedVoyageState!=null||voyageSlot.Length!=0)Reset();
                 return;
             }
             if(vaultReadOnlyMode){TickVaultReadOnlyMode();return;}
@@ -268,6 +268,8 @@ public sealed partial class Mod:MelonMod
             TickDegradedNotice();
             R4NativeTravel.Tick();
             if(!WorldReady()){CloseChartFocus(true);cockpit.Release();instrumentFocus.Leave();orbitClearance.CancelRotation();cabinEnvironment?.Leave();(signalDescent?.Hull.Sound??audio)?.SetPaused(true);return;}
+            string currentSlot=SaveGameSystem.GetCurrentSaveName();
+            if(loaded && !string.IsNullOrEmpty(currentSlot) && currentSlot!=voyageSlot)Reset();
             if(!loaded){
                 if(Time.unscaledTime<retryVoyageLoad)return;
                 try{LoadVoyage();}
@@ -277,7 +279,7 @@ public sealed partial class Mod:MelonMod
                 }
                 if(!loaded)return;
             }
-            if(scene!=GameManager.m_ActiveScene){
+            if(scene!=GameManager.m_ActiveScene || (ship!=null && ship.Root==null)){
                 EnterVoyageRegion();
                 if(scene!=GameManager.m_ActiveScene)return;
             }else if(!BindPlayer())return;
@@ -297,7 +299,7 @@ public sealed partial class Mod:MelonMod
                 else cabinEnvironment?.Leave();
                 return;
             }
-            if(ship==null)return;
+            if(ship==null || ship.Root==null)return;
             TickCargo();
             CheckAirway(ship.Root.transform.position);
             if(voyage.Passage!=null)return;
@@ -408,11 +410,13 @@ public sealed partial class Mod:MelonMod
         Camera? camera=null;
         if(viewLookup.Ready)try{
             if(controls.Seated)UpdateCamera();
-            camera=controls.Seated?seatCamera:fps?.GetCameraComponent();
+            camera=controls.Seated?seatCamera:(fps!=null?fps.GetCameraComponent():null);
         }catch(Exception error){viewLookup.Failed(error);}
         if(chimneyDisplay.Ready)try{
             if(worldReady){
-                var vfxCam=GameManager.GetCameraGlobalRT()?.m_WorldCamera??camera??GameManager.GetMainCamera();
+                var globalRt=GameManager.GetCameraGlobalRT();
+                var rtCam=globalRt!=null?globalRt.m_WorldCamera:null;
+                var vfxCam=rtCam!=null?rtCam:(camera!=null?camera:GameManager.GetMainCamera());
                 float vfxDt=moving?Mathf.Min(.1f,Time.deltaTime):0f;
                 chimneySteam?.Tick(vfxDt,plant,burnMinutesAtLastTick>0f,actualAirspeed/3.6f,SampleChimneyWind(),daylight,vfxCam);
             }else chimneySteam?.Hide();
@@ -748,6 +752,7 @@ public sealed partial class Mod:MelonMod
         ResetImpactShake();
         climbing=Ladder.None;mounting=false;steppingOff=climbingOntoDeck=false;
         if(controls.Seated){controls.Stand();try{RestoreCamera();}finally{ReleaseSeatControl();}}
+        else RestoreWeaponMask();
         if(aboard){
             if(boardingCapsule!=null){boardingCapsule.radius=oldRadius;boardingCapsule.slopeLimit=oldSlope;boardingCapsule.stepOffset=oldStep;}
             if(boardingCamera!=null)boardingCamera.nearClipPlane=oldNear;
@@ -761,6 +766,11 @@ public sealed partial class Mod:MelonMod
     {
         bool seated=aboard&&controls.Seated;
         var exit=seated?SeatExitFeet():null;
+        if(ship!=null){
+            plant.FuelDurationScale=AirshipOptions.BoilerFuelMultiplier;
+            plant.HeatRetentionScale=AirshipOptions.CabinHeatRetention;
+            plant.DoorOpenFraction=ship.DoorOpenFraction;
+        }
         double now=Math.Max(lastHours,WorldHours());
         SettleBoilerClock(now);
         return new(){Model="R4-steam",Position=A(ship!.Root.transform.position),
@@ -804,7 +814,7 @@ public sealed partial class Mod:MelonMod
             RestoreClimb(state);
             GameManager.GetPlayerManagerComponent().SetControlMode(PlayerControlMode.Normal);
             if(state.ResumeBlockedSeat)Sit();
-            awaitingLatePlacement=nativePlacedRegion!=scene;
+            awaitingLatePlacement=aboard && nativePlacedRegion!=scene;
         }
         PurgeAirshipFromSceneSdf();
         if(announce)Notice(L10n.Pick("已恢复本地区飞艇。","The airship has been restored in this region."));
@@ -816,7 +826,7 @@ public sealed partial class Mod:MelonMod
         string placed=__state!=nativePlacementSerial?nativePlacedRegion:"";
         Reset();nativePlacedRegion=placed;loadingExistingSlot=true;
     }
-    static void DisposeShip(){ResetSignalScene();ResetHazardShieldState();ResetSdfShadowGuard();R4NativeClickHold.Reset();ClearCargo();ReleasePlayer();controls.Stop();StopSystems();ship?.Dispose();ship=null;tickFrame=-1;sampleWalk=false;ResetTiming();}
+    static void DisposeShip(){ResetSignalScene();ResetHazardShieldState();ResetSdfShadowGuard();R4NativeClickHold.Reset();ClearCargo();ReleasePlayer();controls.Stop();try{StopSystems();}catch(Exception error){MelonLogger.Error(error);}try{ship?.Dispose();}catch(Exception error){MelonLogger.Error(error);}ship=null;tickFrame=-1;sampleWalk=false;ResetTiming();}
     static void Reset(){ResetHazardShieldState();DisposeShip();ReleaseStandbyHull();ResetVoyage();loaded=false;faulted=false;scene="";}
     static void Fail(Exception ex)
     {
@@ -850,6 +860,8 @@ public sealed partial class Mod:MelonMod
         Cleanup(()=>cabinSnow?.Dispose());cabinSnow=null;
         Cleanup(()=>cabinFog?.Dispose());cabinFog=null;
         Cleanup(()=>chimneySteam?.Clear());chimneySteam=null;
+        Cleanup(()=>ship?.Fixtures.ReleaseWindowGlow());
+        Cleanup(()=>boiler?.ClosePanels());
         Cleanup(()=>(signalDescent?.Hull.Sound??audio)?.SetPaused(true));
         Notice(L10n.Pick("飞艇已停止移动，请查看 MelonLoader 日志。","The airship has stopped moving. Check the MelonLoader log."));
 

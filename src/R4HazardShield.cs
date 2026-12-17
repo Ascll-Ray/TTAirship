@@ -141,6 +141,11 @@ public sealed partial class Mod
         TryHook(typeof(AiCougar), nameof(AiCougar.CanDoPassingAttack), null, nameof(AfterCougarCanPassingAttack), Type.EmptyTypes);
         TryHook(typeof(AiCougar), nameof(AiCougar.WillDoPassingAttack), null, nameof(AfterCougarCanPassingAttack), Type.EmptyTypes);
         TryHook(typeof(AiCougar), nameof(AiCougar.DoPassingAttackDamage), nameof(BeforeCougarPassingDamage), null, Type.EmptyTypes);
+        TryHook(typeof(AiTimberwolf), nameof(AiTimberwolf.CanPerformPassingAttack), null, nameof(AfterTimberwolfCanPassingAttack), Type.EmptyTypes);
+        TryHook(typeof(AiTimberwolf), nameof(AiTimberwolf.CanDoPassingAttack), null, nameof(AfterTimberwolfCanPassingAttack), Type.EmptyTypes);
+        TryHook(typeof(AiTimberwolf), nameof(AiTimberwolf.EnterPassingAttack), nameof(BeforeTimberwolfPassingAttack), null, Type.EmptyTypes);
+        TryHook(typeof(AiTimberwolf), nameof(AiTimberwolf.DoPassingAttackDamage), nameof(BeforeTimberwolfPassingDamage), null, Type.EmptyTypes);
+        TryHook(typeof(AiTimberwolf), nameof(AiTimberwolf.OnAnimationEvent_OnPassingAttackChomp), nameof(BeforeTimberwolfPassingDamage), null, Type.EmptyTypes);
         TryHook(typeof(PlayerStruggle), nameof(PlayerStruggle.Begin), nameof(BeforeStruggleInterrupt), null, new[] { typeof(GameObject) });
         TryHook(typeof(PlayerStruggle), nameof(PlayerStruggle.BeginSpearStruggle), nameof(BeforeStruggleInterrupt), null, new[] { typeof(GameObject), typeof(bool) });
 
@@ -186,16 +191,23 @@ public sealed partial class Mod
             }
             return true;
         }
+        bool anyFallTrigger = false;
         var triggers = __instance.m_IceFallTriggers;
         if (triggers != null)
         {
             for (int i = 0; i < triggers.Count; i++)
             {
                 var t = triggers[i];
-                if (t != null && t.m_PlayerInTrigger && t.m_IceCrackingTimer < t.m_SecondsBeforeIceCracks)
-                    t.m_IceCrackingTimer = t.m_SecondsBeforeIceCracks;
+                if (t != null && t.m_PlayerInTrigger)
+                {
+                    anyFallTrigger = true;
+                    if (t.m_IceCrackingTimer < t.m_SecondsBeforeIceCracks)
+                        t.m_IceCrackingTimer = t.m_SecondsBeforeIceCracks;
+                }
             }
         }
+        if (__instance.m_NumTriggersInside <= 0 && !anyFallTrigger && !__instance.m_ShowingWeakIceLabel)
+            return true;
         if (__instance.m_IceCrackingSoundID != 0)
         {
             uint sid = __instance.m_IceCrackingSoundID;
@@ -347,6 +359,17 @@ public sealed partial class Mod
     }
 
     static bool BeforeCougarPassingDamage(AiCougar __instance)
+        => !ProtectedOnShip() || !IsCougarTargetingPlayerOrUnassigned(__instance);
+
+    static bool BeforeTimberwolfPassingAttack(AiTimberwolf __instance)
+        => !ProtectedOnShip() || !IsCougarTargetingPlayerOrUnassigned(__instance);
+
+    static void AfterTimberwolfCanPassingAttack(AiTimberwolf __instance, ref bool __result)
+    {
+        if (__result && ProtectedOnShip() && IsCougarTargetingPlayerOrUnassigned(__instance)) __result = false;
+    }
+
+    static bool BeforeTimberwolfPassingDamage(AiTimberwolf __instance)
         => !ProtectedOnShip() || !IsCougarTargetingPlayerOrUnassigned(__instance);
 
     static bool BeforeStruggleInterrupt(GameObject? __0)

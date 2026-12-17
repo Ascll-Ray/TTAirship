@@ -21,6 +21,7 @@ internal sealed class R4WindowGround : IDisposable
     bool lastDeferred;
     float lastSlide,lastPlatform;
     float lastSignedStrength;
+    int currentTone=1;
 
     internal R4WindowGround(Transform root,Shader shader,Action<Object> own)
     {
@@ -42,6 +43,8 @@ internal sealed class R4WindowGround : IDisposable
         }
         material=Projector("R4WindowTransmission",1024,288,TextureFormat.RG16);
         bowMaterial=Projector("R4WindscreenTransmission",512,512,TextureFormat.RGBA32);
+        material.SetTextureScale("_MainTex",new Vector2(currentTone,1f));
+        bowMaterial.SetTextureScale("_MainTex",new Vector2(currentTone,1f));
         var points=new List<Vector3>();
         var uv=new List<Vector2>();
         var triangles=new List<int>();
@@ -91,6 +94,16 @@ internal sealed class R4WindowGround : IDisposable
         }
     }
 
+    internal void SetTone(int tone)
+    {
+        tone=Math.Clamp(tone,0,2);
+        if(tone==currentTone)return;
+        currentTone=tone;
+        material.SetTextureScale("_MainTex",new Vector2(tone,1f));
+        bowMaterial.SetTextureScale("_MainTex",new Vector2(tone,1f));
+        lastPower=-1;lastSignedStrength=float.NaN;
+    }
+
     internal void Prepare(Camera? view,int power,AirshipAsset ship,float strength)
     {
         const int windowCircuits=1|2|4|16;
@@ -122,7 +135,7 @@ internal sealed class R4WindowGround : IDisposable
         if((lightingChanged || doorChanged) && doorSlide>0){
             foreach(var (_,light,circuit,height) in entrance){
                 if((power&circuit)==0)continue;
-                light.SetTextureScale("_MainTex",new Vector2(height,platformOuterX));
+                light.SetTextureScale("_MainTex",new Vector2(height+currentTone*16f,platformOuterX));
                 light.SetTextureOffset("_MainTex",new Vector2(signedStrength,doorSlide));
             }
         }

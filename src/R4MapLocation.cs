@@ -183,8 +183,9 @@ public sealed partial class Mod
         }
         if(icon.parent==null || !icon.parent.gameObject.activeInHierarchy)return;
         EnsureMapGraphic(icon);
+        var heading = aboard && controls.Seated && ship != null && ship.Root != null ? ship.Root.transform.rotation : actor.rotation;
         icon.localPosition=__instance.WorldPositionToMapPosition(region!,actor.position);
-        icon.localRotation=__instance.WorldRotationToMapRotation(region!,actor.rotation);
+        icon.localRotation=__instance.WorldRotationToMapRotation(region!,heading);
         if(!icon.gameObject.activeSelf){
             icon.gameObject.SetActive(true);
             restoredMapIcon=icon;

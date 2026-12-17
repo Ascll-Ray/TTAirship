@@ -104,10 +104,13 @@ public sealed class SteamPlant
 
     // The closed firebox banks the fire through 10% draft. As the damper
     // opens, the fuel cost joins the ordinary fire at the 25% setting.
+    [JsonIgnore] public float FuelDurationScale { get; set; } = 1f;
+    [JsonIgnore] public float HeatRetentionScale { get; set; } = 1f;
+    [JsonIgnore] public float DoorOpenFraction { get; set; }
     [JsonIgnore] public bool FireDamped => Air == 0f && FireboxAngle == 0f;
-    [JsonIgnore] public float DraftFuelMultiplier => FireDamped ? 0f : Air < NormalDraft && FireboxAngle == 0f
+    [JsonIgnore] public float DraftFuelMultiplier => FireDamped ? 0f : (Air < NormalDraft && FireboxAngle == 0f
         ? .5f + .5f * Math.Clamp((Air - .1f) / (NormalDraft - .1f), 0f, 1f)
-        : 1f + Math.Max(0f, Air - NormalDraft) * (2f / 3f);
+        : 1f + Math.Max(0f, Air - NormalDraft) * (2f / 3f)) / Math.Clamp(FuelDurationScale, .1f, 3f);
     [JsonIgnore] public bool EngineRunning => EngineRpm > .1f;
     [JsonIgnore] public bool SupplyingSteam => MainSteamWheel > 0f && Pressure > 0f && Integrity >= MinimumOperatingIntegrity;
     internal float DriveEfficiency => Integrity < MinimumOperatingIntegrity ? 0f : Math.Min(1f, Integrity / FullPowerIntegrity);
@@ -212,6 +215,9 @@ public sealed class SteamPlant
         TurnAcceleration = Bound(TurnAcceleration, -40f, 40f);
         Pitch = Bound(Pitch, -MaximumPitch, MaximumPitch);
         PitchRate = Bound(PitchRate, -MaximumPitchRate, MaximumPitchRate);
+        FuelDurationScale = Math.Clamp(float.IsFinite(FuelDurationScale) && FuelDurationScale > 0f ? FuelDurationScale : 1f, .1f, 3f);
+        HeatRetentionScale = Math.Clamp(float.IsFinite(HeatRetentionScale) && HeatRetentionScale > 0f ? HeatRetentionScale : 1f, .1f, 3f);
+        DoorOpenFraction = Bound(DoorOpenFraction, 0f, 1f);
     }
 
     public bool SetControl(string id, float value)
@@ -629,14 +635,21 @@ internal static class R4CabinHeat
     // can heat the room after the fire goes out; rotation from coasting alone can't.
     internal static void Advance(SteamPlant plant, double gameMinutes)
     {
-        float passive = plant.CabinOutsideTemperature + PassiveGain;
-        float current = plant.CabinTemperature is float saved && float.IsFinite(saved) ? saved : passive;
+        float door = float.IsFinite(plant.DoorOpenFraction) ? Math.Clamp(plant.DoorOpenFraction, 0f, 1f) : 0f;
+        float retention = float.IsFinite(plant.HeatRetentionScale) && plant.HeatRetentionScale > 0f
+            ? Math.Clamp(plant.HeatRetentionScale, .1f, 3f) : 1f;
+        float effectivePassive = PassiveGain * (1f - .8f * door);
+        float passive = plant.CabinOutsideTemperature + effectivePassive;
+        float current = plant.CabinTemperature is float saved && float.IsFinite(saved)
+            ? saved : plant.CabinOutsideTemperature + PassiveGain;
         float admission = plant.SupplyingSteam ? Math.Clamp(plant.MainSteamWheel, 0f, 1f) : 0f;
         float steam = admission * Math.Clamp(plant.Pressure / 25f, 0f, 1f);
-        float target = passive + steam * Math.Max(0f, HeatedRoom - passive);
+        float heatedCeiling = HeatedRoom - door * Math.Clamp((HeatedRoom - plant.CabinOutsideTemperature) * .45f, 4f, 22f);
+        float target = passive + steam * Math.Max(0f, heatedCeiling - passive);
         // 90% of warm-up in 15 game minutes. An unheated room takes two
-        // game hours to lose half its excess temperature in unchanged weather.
-        double timeConstant = target > current && steam > 0f ? 6.5d : 173.1d;
+        // game hours to lose half its excess temperature; open door vents gradually (~45m half-time).
+        double coolingConstant = (173.1d + (65.0d - 173.1d) * door) * retention;
+        double timeConstant = target > current && steam > 0f ? 6.5d : coolingConstant;
         if (gameMinutes > 0)
             current = (float)(target + (current - target) * Math.Exp(-gameMinutes / timeConstant));
         plant.CabinTemperature = Math.Abs(current - target) < .002f ? target : current;

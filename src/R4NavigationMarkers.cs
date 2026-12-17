@@ -328,7 +328,9 @@ internal sealed partial class R4Navigation
         batch.Apply(symbols);
         printLabels.Clear();
         if(z==liveZone){
-            var title=string.IsNullOrEmpty(liveTitleKey)?z.Key:DisplayName(liveTitleKey,null,Layer.Other);
+            string title=string.IsNullOrEmpty(liveTitleKey)?"":DisplayName(liveTitleKey,null,Layer.Other);
+            if(string.IsNullOrEmpty(title) || title==liveTitleKey || title.Contains('_') || title is "地图标记" or "Map marker")
+                title=R4AirRoutes.RegionDisplayName(z.Key);
             printLabels.Add(new PrintedLine(title,PixelPoint(215,20,TextDepth),24,410));
         }
         printLabels.Add(new PrintedLine(zoom==0?L10n.Pick("全幅","Full map"):zoom.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture)+"×",

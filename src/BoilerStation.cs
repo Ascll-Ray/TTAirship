@@ -63,7 +63,7 @@ internal sealed partial class BoilerStation : IDisposable
     bool wasGrounded;
     Panel_GenericProgressBar? snowPanel;
     OnExitDelegate? snowCallback;
-    float queuedLitres,requestedLitres,creditedLitres;
+    float queuedLitres,queuedSnowTime,requestedLitres,creditedLitres;
     double startedMinutes;
     bool snowActive;
     bool fireMenu;
@@ -198,6 +198,9 @@ internal sealed partial class BoilerStation : IDisposable
     }
     static void Notice(string message)=>HUDMessage.AddMessage(message);
 
+    static T? GetOrLoadPanel<T>() where T : Panel_Base
+        => InterfaceManager.GetPanel<T>() ?? InterfaceManager.LoadPanel(Il2CppType.Of<T>())?.TryCast<T>();
+
     void InstallStove()
     {
         if(attempted || disposed)return;
@@ -292,14 +295,14 @@ internal sealed partial class BoilerStation : IDisposable
         }
         if(fire==null || !fire.m_StartHasBeenCalled || pendingFire!=null)return;
         if(fire.CanFeedFire()) {
-            var panel=InterfaceManager.GetPanel<Panel_FeedFire>();
-            if(panel==null)return;
+            var panel=GetOrLoadPanel<Panel_FeedFire>();
+            if(panel==null){requestedMenu=MenuRequest.None;Notice(L10n.Pick("无法打开炉膛面板。","The firebox panel could not be opened."));return;}
             requestedMenu=MenuRequest.None;fireMenuFrame=Time.frameCount;fireMenu=true;
             panel.SetFireplaceInteraction(stove);
             panel.ShowFeedFire(0,new Action(()=>fireMenu=false));
         } else {
-            var panel=InterfaceManager.GetPanel<Panel_FireStart>();
-            if(panel==null)return;
+            var panel=GetOrLoadPanel<Panel_FireStart>();
+            if(panel==null){requestedMenu=MenuRequest.None;Notice(L10n.Pick("无法打开炉膛面板。","The firebox panel could not be opened."));return;}
             if(FuelBanked && !PrepareBankedChoice())return;
             requestedMenu=MenuRequest.None;fireMenuFrame=Time.frameCount;fireMenu=true;
             panel.SetFireplaceInteraction(stove,false);
@@ -310,12 +313,26 @@ internal sealed partial class BoilerStation : IDisposable
 
     void OpenWater()
     {
-        if(!waterAsset.IsDone)return;
+        if(!waterAsset.IsDone){
+            if(Time.unscaledTime-requestTime>=10f){
+                requestedMenu=MenuRequest.None;
+                Notice(L10n.Pick("储水箱暂未就绪，请稍后再试。","The water tank is not ready yet. Try again in a moment."));
+            }
+            return;
+        }
         if(waterAsset.Status!=AsyncOperationStatus.Succeeded || waterAsset.Result==null) {
             requestedMenu=MenuRequest.None;Notice(L10n.Pick("原版取水资源未能加载。","The game's water supply could not be loaded."));return;
         }
-        var panel=InterfaceManager.GetPanel<Panel_PickWater>();
-        if(panel==null || panel.IsEnabled())return;
+        var panel=GetOrLoadPanel<Panel_PickWater>();
+        if(panel==null){
+            requestedMenu=MenuRequest.None;
+            Notice(L10n.Pick("无法打开取水面板。","The water transfer panel could not be opened."));
+            return;
+        }
+        if(panel.IsEnabled()){
+            if(Time.unscaledTime-requestTime>=10f)requestedMenu=MenuRequest.None;
+            return;
+        }
         requestedMenu=MenuRequest.None;
         float room=Mathf.Max(0,SteamPlant.TankCapacity-plant.TankLitres);
         bool groundedNow=SnowGrounded(true);
@@ -331,6 +348,7 @@ internal sealed partial class BoilerStation : IDisposable
                     new Action<ItemLiquidVolume>(volume=>{
                         if(disposed || picker==null)return;
                         queuedLitres=Mathf.Clamp(volume.ToQuantity(1),0,Mathf.Max(0,SteamPlant.TankCapacity-plant.TankLitres));
+                        queuedSnowTime=Time.unscaledTime;
                         ReleasePicker();
                     }));
                 panel.Enable(true);
@@ -536,19 +554,27 @@ internal sealed partial class BoilerStation : IDisposable
 
     void ReleasePicker()
     {
+        var panel=picker;
+        picker=null;
         pickerMode=PickerMode.None;
-        if(picker!=null) {
-            picker.m_OnGenericTransferWater=null;
-            if(defaultTitle!=null)picker.m_Label_Title.text=defaultTitle;
-            if(defaultDescription!=null)picker.m_Label_Description.text=defaultDescription;
-        }
-        if(confirmLabel!=null && defaultConfirmLabel!=null)confirmLabel.text=defaultConfirmLabel;
-        if(allLabel!=null && defaultAllLabel!=null)allLabel.text=defaultAllLabel;
-        var panel=picker;picker=null;
+        var savedTitle=defaultTitle;var savedDesc=defaultDescription;
+        var savedConfirm=confirmLabel;var savedConfirmText=defaultConfirmLabel;
+        var savedAll=allLabel;var savedAllText=defaultAllLabel;
         confirmLabel=null;allLabel=null;defaultConfirmLabel=null;defaultAllLabel=null;defaultTitle=null;defaultDescription=null;
-        // Refresh rebuilds the two native gamepad legends from the restored button
-        // captions. The panel is still configured for its original GenericTransfer.
-        if(panel!=null)panel.Refresh();
+        if(panel==null)return;
+        try {
+            if(savedTitle!=null && panel.m_Label_Title!=null)panel.m_Label_Title.text=savedTitle;
+            if(savedDesc!=null && panel.m_Label_Description!=null)panel.m_Label_Description.text=savedDesc;
+            if(savedConfirm!=null && savedConfirmText!=null)savedConfirm.text=savedConfirmText;
+            if(savedAll!=null && savedAllText!=null)savedAll.text=savedAllText;
+            // Refresh rebuilds the two native gamepad legends from the restored button
+            // captions and requires m_WaterSupply to remain non-null while m_GearIcon exists.
+            if(!disposed && panel.m_WaterSupply!=null)panel.Refresh();
+        } catch(Exception ex) {
+            MelonLogger.Warning($"TTAirship: picker cleanup refresh skipped: {ex.Message}");
+        } finally {
+            try{panel.m_OnGenericTransferWater=null;panel.m_WaterSupply=null;}catch{}
+        }
     }
 
     static double WorldMinutes()=>GameManager.GetTimeOfDayComponent().GetHoursPlayedNotPaused()*60d;
@@ -584,21 +610,29 @@ internal sealed partial class BoilerStation : IDisposable
     {
         float litres=Mathf.Min(queuedLitres,SteamPlant.TankCapacity-plant.TankLitres);
         if(!SnowGrounded(true) || litres<=0){queuedLitres=0;return;}
-        var panel=InterfaceManager.GetPanel<Panel_GenericProgressBar>();
-        if(panel==null || panel.IsEnabled())return;
+        var panel=GetOrLoadPanel<Panel_GenericProgressBar>();
+        if(panel==null){
+            queuedLitres=0;
+            Notice(L10n.Pick("无法打开取雪进度条。","Could not open the snow collection progress bar."));
+            return;
+        }
+        if(panel.IsEnabled()){
+            if(Time.unscaledTime-queuedSnowTime>=5f)queuedLitres=0;
+            return;
+        }
         queuedLitres=0;
         requestedLitres=litres;creditedLitres=0;startedMinutes=WorldMinutes();
         snowActive=true;snowPanel=panel;
         snowCallback=(OnExitDelegate)new Action<bool,bool,float>((success,cancel,unused)=>{
             if(disposed || !snowActive)return;
             try{if(SnowGrounded(true))CreditSnow(success && !cancel);}
-            finally{snowActive=false;snowPanel=null;pouring(false);}
+            finally{snowActive=false;snowPanel=null;snowCallback=null;pouring(false);}
         });
         try {
             float minutes=litres*SnowMinutesPerLitre;
             R4GearCompat.LaunchProgressBar(panel,SnowProgress,SnowRealSeconds(litres),minutes,0,"","",true,false,snowCallback);
             if(snowActive)pouring(true);
-        } catch {snowActive=false;snowPanel=null;throw;}
+        } catch {snowActive=false;snowPanel=null;snowCallback=null;throw;}
     }
 
     internal void Repair()=>OpenRepair(false);
@@ -668,7 +702,7 @@ internal sealed partial class BoilerStation : IDisposable
     {
         if(Busy || disposed)return;
         requestedMenu=MenuRequest.None;
-        var panel=InterfaceManager.GetPanel<Panel_Confirmation>();
+        var panel=GetOrLoadPanel<Panel_Confirmation>();
         if(panel==null){Notice(L10n.Pick("无法打开检修面板。","The service panel could not be opened."));return;}
         var inventory=GameManager.GetInventoryComponent();
         if(inventory==null){Notice(L10n.Pick("无法读取背包，检修已取消。","Inventory unavailable. Repair cancelled."));return;}
@@ -741,7 +775,12 @@ internal sealed partial class BoilerStation : IDisposable
         }
         if(queuedLitres>0)StartSnow();
         if(snowActive) {
-            if(!SnowGrounded())snowPanel?.Cancel();
+            if(snowPanel==null || !snowPanel.IsEnabled() || snowPanel.IsFadingOutStatusBars() ||
+               (snowCallback!=null && snowPanel.m_handler?.Pointer!=snowCallback.Pointer)) {
+                try{if(SnowGrounded(true))CreditSnow(false);}
+                finally{snowActive=false;snowPanel=null;snowCallback=null;pouring(false);}
+            }
+            else if(!SnowGrounded())snowPanel.Cancel();
             else CreditSnow(false);
         }
     }
@@ -817,6 +856,7 @@ internal sealed partial class BoilerStation : IDisposable
 
     internal double RestoreFire(string? json,bool banked,double? savedRaw,float legacyEta,float heat,double? savedHours,double nowHours)
     {
+        pendingFuel=null;dampedFire=null;pendingHeat=0;
         pendingFire=string.IsNullOrWhiteSpace(json)?null:json;
         if(pendingFire==null)return 0;
         var snapshot=Utils.DeserializeObject<FireSaveDataProxy>(pendingFire);
@@ -848,11 +888,15 @@ internal sealed partial class BoilerStation : IDisposable
             var panel=picker;ReleasePicker();if(panel.IsEnabled())panel.Enable(false);
         }
         if(snowActive) {
-            if(!disposed)CreditSnow(false);
-            snowActive=false;snowPanel?.Cancel();snowPanel=null;pouring(false);
+            if(!disposed)try{CreditSnow(false);}catch{}
+            snowActive=false;
+            if(snowPanel!=null && !GameManager.IsMainMenuActive())try{snowPanel.Cancel();}catch{}
+            snowPanel=null;snowCallback=null;pouring(false);
         }
-        if(!GameManager.IsMainMenuActive() && fire!=null && fire.m_FireStartingState==FireStartingState.Igniting && Fire.IsStartingFireUIInProgress())
-            InterfaceManager.GetPanel<Panel_GenericProgressBar>()?.Cancel();
+        if(!GameManager.IsMainMenuActive() && fire!=null && fire.m_FireStartingState==FireStartingState.Igniting && Fire.IsStartingFireUIInProgress()){
+            var bar=InterfaceManager.GetPanel<Panel_GenericProgressBar>();
+            if(bar!=null)bar.Cancel();
+        }
         if(fireMenu && stove!=null && !GameManager.IsMainMenuActive()) {
             var start=InterfaceManager.GetPanel<Panel_FireStart>();
             if(start!=null && start.m_FireplaceInteraction==stove && (start.IsEnabled()||start.IsEnablePending()))start.OnCancel();
@@ -866,13 +910,15 @@ internal sealed partial class BoilerStation : IDisposable
     {
         if(disposed)return;
         disposed=true;
-        ClosePanels();
-        if(active==this)active=null;
-        if(fuelShelf!=null)UObject.Destroy(fuelShelf);
-        if(stickAsset is {} stick && stick.IsValid())Addressables.Release(stick);
-        RemoveStoveDonor();
-        if(stoveAsset.IsValid())Addressables.Release(stoveAsset);
-        if(waterAsset.IsValid())Addressables.Release(waterAsset);
+        try{ClosePanels();}catch(Exception ex){MelonLoader.MelonLogger.Warning($"清理锅炉面板时发生错误：{ex.Message}");}
+        finally{
+            if(active==this)active=null;
+            if(fuelShelf!=null)UObject.Destroy(fuelShelf);
+            if(stickAsset is {} stick && stick.IsValid())Addressables.Release(stick);
+            RemoveStoveDonor();
+            if(stoveAsset.IsValid())Addressables.Release(stoveAsset);
+            if(waterAsset.IsValid())Addressables.Release(waterAsset);
+        }
     }
 
     void RemoveStoveDonor()

@@ -297,17 +297,63 @@ public sealed partial class Mod
         hiddenCargo[root.GetInstanceID()]=root;
         root.SetActive(false);
     }
+    static Dictionary<string,List<GameObject>> BuildAuthoredIndex(bool includeSc)
+    {
+        const string cloneSuffix="(Clone)";
+        var byName=new Dictionary<string,List<GameObject>>(StringComparer.Ordinal);
+        var seen=new HashSet<int>();
+        void AddCandidate(GameObject root){
+            if(root==null || !seen.Add(root.GetInstanceID()) || !root.activeInHierarchy)return;
+            if(deckItems.ContainsKey(root.GetInstanceID()) || CargoInPlayerUse(root))return;
+            var item=root.GetComponent<DecorationItem>();
+            if(item==null)return;
+            var inv=GameManager.GetInventoryComponent();
+            if(inv!=null && inv.DecorationInInventory(item))return;
+            var container=root.GetComponentInParent<Container>();
+            if(container!=null && container.m_DecorationItems!=null && container.m_DecorationItems.Contains(item))return;
+            string name=item.name;
+            string baseName=name.EndsWith(cloneSuffix,StringComparison.Ordinal)?name[..^cloneSuffix.Length]:name;
+            if(!byName.TryGetValue(baseName,out var bucket))byName[baseName]=bucket=new();
+            bucket.Add(root);
+        }
+        var items=DecorationItem.s_DecorationItems;
+        if(items!=null)foreach(var item in items)if(item!=null)AddCandidate(item.gameObject);
+        if(includeSc && scList?.GetValue(null) is System.Collections.IList list)
+            foreach(var entry in list)if(entry is Component c && c!=null)AddCandidate(c.gameObject);
+        return byName;
+    }
+
+    static IEnumerable<GameObject> MatchIndexedAuthored(R4CargoKey key,Dictionary<string,List<GameObject>> index,Dictionary<string,GameObject[]> sceneRoots)
+    {
+        if(key.BakedPath==null && key.ScName==null)yield break;
+        if(!index.TryGetValue(key.Name,out var bucket))yield break;
+        foreach(var root in bucket){
+            if(root==null || !root.activeInHierarchy || deckItems.ContainsKey(root.GetInstanceID()) || CargoInPlayerUse(root))continue;
+            bool baked=key.BakedPath!=null && key.AssetScene==root.scene.name &&
+                R4CargoIdentity.BakedPath(root.transform,sceneRoots)==key.BakedPath;
+            bool sc=MatchesScOrigin(root,key);
+            if(!baked && !sc)continue;
+            var id=ObjectGuid.MaybeGetGuidFromGameObject(root);
+            if(!string.IsNullOrEmpty(id) && id!=key.Id && !sc)continue;
+            yield return root;
+        }
+    }
+
     static void TickRetiredCargo()
     {
         if(cargoRegion!=GameManager.m_ActiveScene || Time.unscaledTime<nextRetiredCargoCheck ||
             !retiredCargo.TryGetValue(cargoRegion,out var list))return;
         nextRetiredCargoCheck=Time.unscaledTime+3;
         var pending=new HashSet<string>(missingCargo.Where(p=>p.NativeRegion==null || p.NativeRegion==scene).Select(p=>CargoToken(p.Key)));
+        bool anyNeedIndex=list.Any(k=>!pending.Contains(CargoToken(k)) && (k.BakedPath!=null || k.ScName!=null));
+        var index=anyNeedIndex?BuildAuthoredIndex(list.Any(k=>k.ScName!=null)):null;
+        var sceneRoots=anyNeedIndex?new Dictionary<string,GameObject[]>(StringComparer.Ordinal):null;
         foreach(var key in list.ToArray()){
             if(pending.Contains(CargoToken(key)))continue;
             RestoreShoreDecoration(key);
             if(!key.OriginOnly)RetireNativeCopy(R4CargoIdentity.TryFindSaved(key));
-            var copies=AuthoredCargo(key,false).Where(root=>root.activeInHierarchy).ToArray();
+            if(index==null || (key.BakedPath==null && key.ScName==null))continue;
+            var copies=MatchIndexedAuthored(key,index,sceneRoots!).ToArray();
             GameObject? scShore=null;
             if(key.OriginOnly && key.ScName!=null && key.ShorePosition is {Length:3} shore){
                 // SCPlus normally creates a fresh instance. A non-pickupable

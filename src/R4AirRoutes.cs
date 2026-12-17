@@ -43,12 +43,13 @@ internal static partial class R4AirRoutes
         var baseOnly = new Dictionary<string, Endpoint[]>(all, StringComparer.Ordinal);
         if (all.TryGetValue(MainlandPort, out var port))
             baseOnly[MainlandPort] = port.Where(e => !string.Equals(e.Dlc, "DLC02", StringComparison.Ordinal)).ToArray();
-        return (all, baseOnly);
+        return (all, all);
     }
 
     internal const string FerryId="iron-road-fulmar";
     internal const string MainlandPort="WhalingStationRegion";
     static bool ironRoadEnabled;
+    static bool farTerritoryEnabled=true;
     internal static int Revision {get;private set;}
     internal static bool SetIronRoadEnabled(bool enabled)
     {
@@ -57,8 +58,23 @@ internal static partial class R4AirRoutes
         Revision++;
         return true;
     }
-    internal static Endpoint[] From(string scene)=>(ironRoadEnabled?Tables.All:Tables.BaseOnly).TryGetValue(scene,out var items)?items:Array.Empty<Endpoint>();
+    internal static bool SetFarTerritoryEnabled(bool enabled)
+    {
+        if(farTerritoryEnabled==enabled)return false;
+        farTerritoryEnabled=enabled;
+        Revision++;
+        return true;
+    }
+    static bool RouteEnabled(Endpoint e)
+        => (e.Scene!=MainlandPort || !string.Equals(e.Dlc,"DLC02",StringComparison.Ordinal) || ironRoadEnabled)
+        && (e.Scene!="TracksRegion" || e.Destination!="LongRailTransitionZone" || farTerritoryEnabled);
+    internal static Endpoint[] From(string scene)=>Tables.All.TryGetValue(scene,out var items)?items.Where(RouteEnabled).ToArray():Array.Empty<Endpoint>();
     internal static Endpoint[] AllFrom(string scene)=>Tables.All.TryGetValue(scene,out var items)?items:Array.Empty<Endpoint>();
+    internal static string RegionDisplayName(string scene)
+    {
+        var items=AllFrom(scene);
+        return items.Length>0 ? Peer(items[0]).DisplayName : scene;
+    }
     internal static string DestinationSpawn(Endpoint endpoint)=>Peer(endpoint).ArrivalSpawn;
 
     internal static Endpoint Peer(Endpoint e) => AllFrom(e.Destination).Single(other => other.Id == e.Id && other.Destination == e.Scene);

@@ -21,10 +21,15 @@ internal sealed class R4CabinFixtures
     readonly Circuit[] circuits={new("驾驶舱灯"),new("大厅灯"),new("卧室灯"),new("卫生间灯"),new("走廊灯")};
     readonly R4Presentation spotDisplay=new("探照灯"),spotAir=new("探照灯雾光"),thermometerDisplay=new("舱温表");
     readonly Material glass,litGlass,searchlightGlass,litSearchlightGlass;
+    readonly Texture2D glowingAtlas,searchlightRadiance;
+    readonly byte[] litOpalBytes;
+    readonly List<Light> mainLights=new();
+    readonly List<Light> bounceLights=new();
     readonly List<Light> searchlights=new();
     readonly List<Renderer> searchlightLenses=new();
     readonly R4LightAtmosphere atmosphere;
     readonly R4RoomHighlights highlights;
+    int appliedTone=-1;
     bool? searchlightsOn;
     readonly Transform column;
     Transform hornCap=null!,searchlightCap=null!;
@@ -108,23 +113,24 @@ internal sealed class R4CabinFixtures
         finish.SetFloat("_Metallic",.18f);
         // TLD's shipped "Standard" only exposes _Color and _MainTex. Its
         // compiled deferred program has no Unity Standard emission variant.
-        var glowingAtlas=new Texture2D(128,256,TextureFormat.RGBAHalf,false,true){name="R4 illuminated opal atlas",hideFlags=HideFlags.DontUnloadUnusedAsset,
+        litOpalBytes=pack.LitOpal;
+        glowingAtlas=new Texture2D(128,256,TextureFormat.RGBAHalf,false,true){name="R4 illuminated opal atlas",hideFlags=HideFlags.DontUnloadUnusedAsset,
             wrapMode=TextureWrapMode.Clamp,filterMode=FilterMode.Bilinear};
         own(glowingAtlas);
-        glowingAtlas.LoadRawTextureData(new Il2CppStructArray<byte>(pack.LitOpal));
-        glowingAtlas.Apply(false,true);
+        glowingAtlas.LoadRawTextureData(new Il2CppStructArray<byte>(litOpalBytes));
+        glowingAtlas.Apply(false,false);
         litGlass=new Material(Shader.Find("Unlit/Texture")){name="R4 opal · on",mainTexture=glowingAtlas,hideFlags=HideFlags.DontUnloadUnusedAsset};
         own(litGlass);
         searchlightGlass=artKit.Surface;
         searchlightGlass.hideFlags|=HideFlags.DontUnloadUnusedAsset;
         // The new lens has its own authored UVs. An unlit HDR swatch supplies
         // the powered state without mapping the old ceiling-glass atlas.
-        var searchlightRadiance=new Texture2D(1,1,TextureFormat.RGBAHalf,false,true){hideFlags=HideFlags.DontUnloadUnusedAsset};
+        searchlightRadiance=new Texture2D(1,1,TextureFormat.RGBAHalf,false,true){hideFlags=HideFlags.DontUnloadUnusedAsset};
         own(searchlightRadiance);
         var texel=new float[]{2.85f,2.20f,1.43f,1f}
             .SelectMany(value=>BitConverter.GetBytes(BitConverter.HalfToUInt16Bits((Half)value))).ToArray();
         searchlightRadiance.LoadRawTextureData(new Il2CppStructArray<byte>(texel));
-        searchlightRadiance.Apply(false,true);
+        searchlightRadiance.Apply(false,false);
         litSearchlightGlass=new Material(Shader.Find("Unlit/Texture")){
             name="R4 searchlight · on",mainTexture=searchlightRadiance,hideFlags=HideFlags.DontUnloadUnusedAsset};
         own(litSearchlightGlass);
@@ -273,13 +279,13 @@ internal sealed class R4CabinFixtures
                 // The diffuse glass lights the top of the walls as well as
                 // the floor. A smaller shadow contribution gives furnishings
                 // contact without stamping the cone of a downlight on the wall.
-                AddLight(c.Sources,item.Name+" opal light",position,2.05f,item.Intensity*.23f,
-                    warmWhite,castsShadows:false);
-                AddLight(c.Sources,item.Name+" room light",position,item.Radius,item.Intensity*.86f,warmWhite);
-            }else AddLight(c.Sources,item.Name,position,item.Radius,item.Intensity,warmWhite,publicRoom:item.Channel=="hall");
+                mainLights.Add(AddLight(c.Sources,item.Name+" opal light",position,2.05f,item.Intensity*.23f,
+                    warmWhite,castsShadows:false));
+                mainLights.Add(AddLight(c.Sources,item.Name+" room light",position,item.Radius,item.Intensity*.86f,warmWhite));
+            }else mainLights.Add(AddLight(c.Sources,item.Name,position,item.Radius,item.Intensity,warmWhite,publicRoom:item.Channel=="hall"));
             foreach(var bounce in item.Bounces){
-                AddLight(c.Sources,item.Channel+" reflected light "+bounce.Name,AirshipAsset.V(bounce.Position),
-                    bounce.Radius,bounce.Intensity,new Color(1f,.77f,.54f),castsShadows:false,publicRoom:item.Channel=="hall");
+                bounceLights.Add(AddLight(c.Sources,item.Channel+" reflected light "+bounce.Name,AirshipAsset.V(bounce.Position),
+                    bounce.Radius,bounce.Intensity,new Color(1f,.77f,.54f),castsShadows:false,publicRoom:item.Channel=="hall"));
             }
         }
         // Ground illumination for every room goes through its actual aperture.
@@ -292,6 +298,7 @@ internal sealed class R4CabinFixtures
                 new Color(1f,.87f,.70f),AirshipAsset.V(spot.Direction),spot.Outer,spot.Inner);
         atmosphere=new R4LightAtmosphere(searchlights,own);
         highlights=new R4RoomHighlights(root,glazing,pack.Windows,Channel,own,windowSurfaces);
+        ApplyTone(AirshipOptions.LightTone);
         Update(false,false,false,false,false,false,float.NaN,0);
     }
 
@@ -366,9 +373,46 @@ internal sealed class R4CabinFixtures
         searchlightsOn=on;
     }
 
+    internal void ApplyTone(int tone)
+    {
+        tone=Math.Clamp(tone,0,2);
+        if(tone==appliedTone)return;
+        appliedTone=tone;
+        Color main=tone switch { 0=>new(1f,.72f,.44f), 2=>new(.88f,.94f,1f), _=>new(1f,.82f,.62f) };
+        Color bounce=tone switch { 0=>new(1f,.66f,.36f), 2=>new(.84f,.91f,1f), _=>new(1f,.77f,.54f) };
+        Color spot=tone switch { 0=>new(1f,.78f,.52f), 2=>new(.88f,.95f,1f), _=>new(1f,.87f,.70f) };
+        foreach(var light in mainLights)light.color=main;
+        foreach(var light in bounceLights)light.color=bounce;
+        foreach(var light in searchlights)light.color=spot;
+        atmosphere.SetTone(tone);
+        highlights.SetTone(tone);
+        var spotTexel=(tone switch {
+            0=>new[]{3.00f,2.00f,1.05f,1f}, 2=>new[]{2.25f,2.48f,2.75f,1f}, _=>new[]{2.85f,2.20f,1.43f,1f}
+        }).SelectMany(value=>BitConverter.GetBytes(BitConverter.HalfToUInt16Bits((Half)value))).ToArray();
+        searchlightRadiance.LoadRawTextureData(new Il2CppStructArray<byte>(spotTexel));
+        searchlightRadiance.Apply(false,false);
+        if(tone==1){
+            glowingAtlas.LoadRawTextureData(new Il2CppStructArray<byte>(litOpalBytes));
+        }else{
+            var dst=new byte[litOpalBytes.Length];
+            (float sr,float sg,float sb)=tone==0?(1.06f,.86f,.64f):(.76f,1.12f,2.15f);
+            for(int o=0;o<litOpalBytes.Length;o+=8){
+                float r=(float)BitConverter.UInt16BitsToHalf((ushort)(litOpalBytes[o]|(litOpalBytes[o+1]<<8)))*sr;
+                float g=(float)BitConverter.UInt16BitsToHalf((ushort)(litOpalBytes[o+2]|(litOpalBytes[o+3]<<8)))*sg;
+                float b=(float)BitConverter.UInt16BitsToHalf((ushort)(litOpalBytes[o+4]|(litOpalBytes[o+5]<<8)))*sb;
+                ushort ur=BitConverter.HalfToUInt16Bits((Half)r),ug=BitConverter.HalfToUInt16Bits((Half)g),ub=BitConverter.HalfToUInt16Bits((Half)b);
+                dst[o]=(byte)ur;dst[o+1]=(byte)(ur>>8);dst[o+2]=(byte)ug;dst[o+3]=(byte)(ug>>8);
+                dst[o+4]=(byte)ub;dst[o+5]=(byte)(ub>>8);dst[o+6]=litOpalBytes[o+6];dst[o+7]=litOpalBytes[o+7];
+            }
+            glowingAtlas.LoadRawTextureData(new Il2CppStructArray<byte>(dst));
+        }
+        glowingAtlas.Apply(false,false);
+    }
+
     internal void Update(bool cockpitLight,bool hallLight,bool bedroomLight,bool bathroomLight,bool corridorLight,bool searchlights,
         float cabinCelsius,float collisionWarning)
     {
+        ApplyTone(AirshipOptions.LightTone);
         SetLight(0,cockpitLight);
         SetLight(1,hallLight);
         SetLight(2,bedroomLight);

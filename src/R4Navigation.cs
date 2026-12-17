@@ -256,7 +256,7 @@ internal sealed partial class R4Navigation
 
     void PaintPage(string key)
     {
-        if(liveZone?.Key==key){
+        if(liveZone?.Key==key || !charts.Value.Pages.ContainsKey(PageInLanguage(key))){
             pageInk.mainTexture=Texture2D.whiteTexture;pageInk.color=new Color32(185,177,153,255);
         }else{
             charts.Value.Paint(screen,PageInLanguage(key),false);

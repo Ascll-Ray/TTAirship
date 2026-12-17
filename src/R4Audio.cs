@@ -249,7 +249,7 @@ internal sealed partial class R4Audio : IDisposable
 
     void Position(Voice v)
     {
-        if(earCamera==null)return;
+        if(earCamera==null){v.DistanceGain=0f;ApplyVolume(v);return;}
         var offset=v.Emitter.position-eye;
         var distance=offset.magnitude;
         v.DistanceGain=R4MachineMix.Distance(distance,v.Radius);

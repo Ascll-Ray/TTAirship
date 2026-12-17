@@ -9,7 +9,13 @@ internal sealed class R4LightAtmosphere
 {
     const float BeamLength=66f;
     readonly List<Beam> beams=new();
-    readonly Color beamTint=new(1f,.88f,.67f,1f);
+    Color beamTint=new(1f,.88f,.67f,1f);
+
+    internal void SetTone(int tone) => beamTint = tone switch {
+        0 => new(1f, .80f, .52f, 1f),
+        2 => new(.86f, .94f, 1f, 1f),
+        _ => new(1f, .88f, .67f, 1f)
+    };
     readonly Il2CppStructArray<RaycastHit> hits=new(16);
     readonly MaterialPropertyBlock tint=new();
     readonly int colorId;

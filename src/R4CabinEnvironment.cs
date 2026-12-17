@@ -34,9 +34,9 @@ internal sealed partial class R4CabinEnvironment : IDisposable
         space.m_ValidSafehouse = true;
     }
 
-    internal void Update(CharacterController? capsule, bool outsideLadder)
+    internal void Update(CharacterController? capsule, bool outsideLadder, bool aboardShip=true, bool externalIndoor=false)
     {
-        UpdateRoom(capsule,outsideLadder);
+        UpdateRoom(capsule,outsideLadder,aboardShip,externalIndoor);
         UpdateHeating();
         if(refreshWeather){
             // The native status panel and Freezing read cached air temperature and
@@ -74,9 +74,9 @@ internal sealed partial class R4CabinEnvironment : IDisposable
         }
     }
 
-    void UpdateRoom(CharacterController? capsule, bool outsideLadder)
+    void UpdateRoom(CharacterController? capsule, bool outsideLadder, bool aboardShip, bool externalIndoor)
     {
-        if (outsideLadder || capsule == null ||
+        if (!aboardShip || outsideLadder || capsule == null ||
             !R4CabinShape.Contains(shipRoot.InverseTransformPoint(capsule.transform.TransformPoint(capsule.center))))
         {
             Leave();
@@ -92,11 +92,18 @@ internal sealed partial class R4CabinEnvironment : IDisposable
         var active = player.m_IndoorSpaceTrigger;
         if (active != null && active != space)
         {
-            // Preserve a native or Seamless Interiors space if both volumes overlap.
-            Leave();
-            return;
+            var weather = GameManager.GetWeatherComponent();
+            bool realOtherInterior = externalIndoor || (weather != null && weather.IsIndoorScene());
+            if (realOtherInterior)
+            {
+                // Preserve a true native indoor scene or Seamless Interiors room.
+                Leave();
+                return;
+            }
+            player.EnterIndoorSpaceTrigger(space);
+            refreshWeather=true;
         }
-        if (active == null){
+        else if (active == null){
             player.EnterIndoorSpaceTrigger(space);
             refreshWeather=true;
         }
@@ -117,6 +124,7 @@ internal sealed partial class R4CabinEnvironment : IDisposable
             else if(mixer.m_InsideHeavyOcclusionTriggerCount==0 && mixer.m_CurrentAudioOcclusionLevel==AudioOcclusionLevel.HeavyOcclusion){
                 if(mixer.m_InsideMediumOcclusionTriggerCount>0)mixer.SetMediumOcclusion();
                 else if(mixer.m_InsideMildOcclusionTriggerCount>0)mixer.SetMildOcclusion();
+                else mixer.SetNoOcclusion();
             }
         }
         occludedMixer = null;
@@ -125,14 +133,14 @@ internal sealed partial class R4CabinEnvironment : IDisposable
     readonly R4Presentation occlusionRelease=new("舱内声音恢复");
     internal void LeaveOcclusion(bool finalAttempt=false)
     {
-        if(occludedMixer is null || !finalAttempt && !occlusionRelease.Ready)return;
+        if(occludedMixer == null || (!finalAttempt && !occlusionRelease.Ready))return;
         try{ReleaseOcclusion();}catch(Exception error){occlusionRelease.Failed(error);}
     }
     internal void Leave(bool finalAttempt=false)
     {
         LeaveOcclusion(finalAttempt);
+        LeaveCargoCustomization();
         if (registeredPlayer != null && space != null){
-            LeaveCargoCustomization();
             registeredPlayer.ExitIndoorSpaceTrigger(space);
             refreshWeather=true;
         }

@@ -84,6 +84,7 @@ public sealed partial class Mod
         catch(Exception error){chartView.Failed(error);}
         RestoreChartReticles();
         if(!handToMenu)RestoreChartCursor();
+        if(!controls.Seated)RestoreWeaponMask();
         instrumentFocus.Leave();cockpit.Release();
     }
     static void RestoreChartCursor()

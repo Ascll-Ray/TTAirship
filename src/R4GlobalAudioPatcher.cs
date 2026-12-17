@@ -142,7 +142,7 @@ internal static class R4GlobalAudioPatcher
 
         try
         {
-            using var writeFs = new FileStream(ggmPath, FileMode.Open, FileAccess.Write, FileShare.Read);
+            using var writeFs = new FileStream(ggmPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
             writeFs.Seek(diffIndex, SeekOrigin.Begin);
             writeFs.WriteByte(0);
             writeFs.Flush(true);

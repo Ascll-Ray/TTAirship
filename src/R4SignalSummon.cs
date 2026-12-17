@@ -266,7 +266,10 @@ public sealed partial class Mod
                         if(!ClearPose(cand,candRot,Vector3.zero))continue;
                     }
                     anyHullFit=true;
-                    bool groundReach=SurfaceBelow(cand+candRot*new Vector3(-5.91f,.30f,14.245f),3.95f,out _,forClimber:true) || cand.y-ground.point.y<=3.35f;
+                    var stepFoot=cand+candRot*new Vector3(-5.91f,.30f,14.245f);
+                    bool groundReach=SurfaceBelow(stepFoot,3.95f,out var stepHit,forClimber:true)
+                        ? !IsHazardousLandingSpot(stepHit.point)
+                        : cand.y-ground.point.y<=3.35f && !IsHazardousLandingSpot(ground.point);
                     if(!groundReach)continue;
                     bool sillLevel=SurfaceBelow(cand+candRot*new Vector3(-5.20f,.45f,14.245f),.85f,out _,forClimber:true);
                     bool ladderClear=sillLevel;
@@ -340,8 +343,9 @@ public sealed partial class Mod
         var plan=pendingSignal!;
         pendingSignal=null;
         heldSignal=null;
-        var hand=GameManager.GetPlayerManagerComponent()?.m_ItemInHands;
-        lastSignalHand=hand?.m_FlareItem==plan.Flare?hand:null;
+        var pm=GameManager.GetPlayerManagerComponent();
+        var hand=pm!=null?pm.m_ItemInHands:null;
+        lastSignalHand=hand!=null && hand.m_FlareItem==plan.Flare?hand:null;
         var state=plan.Initialize?plan.State:Snapshot();
         if(plan.Initialize)PreserveRemoteCargo(state,voyage.Region);
         else if(!CommitCargoForTravel(state,out var why)){
@@ -359,7 +363,7 @@ public sealed partial class Mod
             state.Plant.StopForSignalLanding();
         ship=plan.Hull;voyage.Park(scene,state);state.SuppressedAirways=null;
         voyage.SignalIssued=voyage.SignalUsed=true;signalDescent=plan;signalElapsed=0;
-        controls.Stop();cockpit.Release();chimneySteam?.Clear();
+        controls.Stop();cockpit.Release();ship.Fixtures.ReleaseWindowGlow();chimneySteam?.Clear();audio?.SetPaused(true);
         ladderDown=state.LadderDown;ladderPosition=0;actualAirspeed=actualVertical=actualTurn=0;
         ship.SetRig("boarding.ladder",0);ship.SetRig("thrust.tilt",0);ship.SetRig("tail.rudder",0);ship.SetRig("tail.elevator",0);ship.UpdateRig();
         ship.Root.transform.SetPositionAndRotation(plan.Start,plan.Facing);ship.Root.SetActive(true);
@@ -382,7 +386,8 @@ public sealed partial class Mod
         IssueSignal();
         ObserveHeldSignal();
         if(signalDescent is not {} descent)return false;
-        bool paused=HardPause();
+        var pm=GameManager.GetPlayerManagerComponent();
+        bool paused=HardPause() || InterfaceManager.IsOverlayActiveImmediate() || (pm!=null && pm.PlayerIsDead());
         descent.Hull.Sound.SetPaused(paused);
         if(paused || Time.frameCount==signalStartFrame)return true;
         // A stalled frame must not jump through seconds of visible descent.
@@ -416,7 +421,7 @@ public sealed partial class Mod
         }
         if(held!=lastSignalHand){
             lastSignalHand=held;
-            var flare=held?.m_FlareItem;
+            var flare=held!=null?held.m_FlareItem:null;
             // A lit flare can be picked up, equipped again or restored from a save.
             // Only an ignition that began with a fresh stick in hand is a new signal.
             heldSignal=flare!=null && flare.IsFresh() && SignalFlare.IsSignal(held)?flare:null;

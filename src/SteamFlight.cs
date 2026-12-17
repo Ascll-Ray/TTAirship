@@ -45,6 +45,8 @@ public sealed partial class Mod
     {
         plant=saved.Plant??new SteamPlant();
         plant.NormalizeAfterLoad();
+        plant.FuelDurationScale=AirshipOptions.BoilerFuelMultiplier;
+        plant.HeatRetentionScale=AirshipOptions.CabinHeatRetention;
         ship!.Navigation.FilterMask=saved.ChartFilterMask;
         R4CabinEnvironment.SampleOutside(plant);
         cockpitLight=saved.CockpitLight;hallLight=saved.HallLight;bedroomLight=saved.BedroomLight;bathroomLight=saved.BathroomLight;
@@ -52,6 +54,7 @@ public sealed partial class Mod
         searchlights=saved.Searchlights;
         bedroomOpen=saved.BedroomOpen;bathroomOpen=saved.BathroomOpen;
         doorOpen=saved.DoorOpen;ship!.OpenDoor(doorOpen,instant:true);ladderDown=saved.LadderDown;
+        plant.DoorOpenFraction=ship.DoorOpenFraction;
         nextLadderGroundProbe=retryBoardingAfter=retryDoorAfter=nextTiltBlockNotice=nextDoorBlockNotice=0;ladderLimit=1;
         bedroomPosition=Mathf.Clamp01(saved.BedroomPosition);bathroomPosition=Mathf.Clamp01(saved.BathroomPosition);
         bedroomDoor=new R4InteriorDoor(ship.Data,"bedroom.door","COL_MOV_BedroomDoor");
@@ -111,7 +114,17 @@ public sealed partial class Mod
         boiler?.Dispose();boiler=null;
         audio=null;
     }
-    static void Aim()=>cockpit.Aim(ship!,controls.Seated?seatCamera:aboard?fps?.GetCameraComponent():(GameManager.GetMainCamera()??fps?.GetCameraComponent()),player,aboard,controls.Seated,controls.ThirdPerson);
+    static void Aim()
+    {
+        Camera? aimCam;
+        if (controls.Seated) aimCam = seatCamera;
+        else if (aboard) aimCam = fps != null ? fps.GetCameraComponent() : null;
+        else {
+            var mainCam = GameManager.GetMainCamera();
+            aimCam = mainCam != null ? mainCam : (fps != null ? fps.GetCameraComponent() : null);
+        }
+        cockpit.Aim(ship!, aimCam, player, aboard, controls.Seated, controls.ThirdPerson);
+    }
     static void ReadCockpit()
     {
         if(chartFocused){ReadChartFocus();return;}
@@ -187,10 +200,14 @@ public sealed partial class Mod
         audio?.Action(action,on);
     }
 
+    static partial void CheckOtherInteriorActive(ref bool active)
+        => active = (siInterior?.Invoke(null,null) is string interior && interior.Length>0)
+            || GameManager.GetWeatherComponent()?.IsIndoorScene()==true;
+
     static void TickSystems()
     {
         if(boiler==null||ship==null)return;
-        cabinEnvironment?.Update(capsule,climbing==Ladder.Outside);
+        cabinEnvironment?.Update(capsule,climbing==Ladder.Outside,aboard,siInterior?.Invoke(null,null) is string interior && interior.Length>0);
         if(cabinEnvironment!=null && soundInputs.Ready)try{
             var ear=controls.Seated?(controls.ThirdPerson?null:seatCamera):fps?.GetCameraComponent();
             bool roomClosed=false;
@@ -203,6 +220,9 @@ public sealed partial class Mod
             cabinEnvironment.UpdateOcclusion(ship.DoorOpenFraction>0,ear,roomClosed);
         }catch(Exception error){soundInputs.Failed(error);cabinEnvironment.LeaveOcclusion();}
         UpdateWildlifeNavBlockersState();
+        plant.FuelDurationScale=AirshipOptions.BoilerFuelMultiplier;
+        plant.HeatRetentionScale=AirshipOptions.CabinHeatRetention;
+        plant.DoorOpenFraction=ship.DoorOpenFraction;
         double now=WorldHours(),minutes=Math.Max(0,(now-lastHours)*60);
         R4CabinEnvironment.SampleOutside(plant);
         boiler.Tick(now*60d);
@@ -244,9 +264,9 @@ public sealed partial class Mod
         }
         ApplyRig(dt);
         if(audio is {Active:true} && soundInputs.Ready)try{
-            bool suspendSound=!InputManager.GetApplicationHasFocus()||uConsole.m_On||modMenuOpen?.GetValue(null) is true;
+            bool suspendSound=GameManager.m_IsPaused || Time.timeScale<=0 || !InputManager.GetApplicationHasFocus() || uConsole.m_On || modMenuOpen?.GetValue(null) is true;
             audio.Tick(plant,controls.Seated&&controls.ThirdPerson,
-                suspendSound || (!boiler.Busy && (GameManager.m_IsPaused || Time.timeScale<=0 || InterfaceManager.IsOverlayActiveImmediate())),
+                suspendSound || (!boiler.Busy && InterfaceManager.IsOverlayActiveImmediate()),
                 burning,fireHeat,minutes,actualAirspeed/3.6f);
             audio.SetHorn(cockpit.HoldingHorn);
         }catch(Exception error){soundInputs.Failed(error);audio.SetPaused(true);}
