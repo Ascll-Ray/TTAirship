@@ -78,12 +78,27 @@ internal static class R4GlobalAudioPatcher
             if (afi?.file == null)
                 return AudioEnableOutcome.SkippedUnexpectedLayout;
 
-            am.LoadClassDatabaseFromPackage(afi.file.Metadata.UnityVersion);
+            var cldb = am.LoadClassDatabaseFromPackage(afi.file.Metadata.UnityVersion);
+            if (cldb == null)
+            {
+                log?.Invoke($"{logPrefix} MelonLoader classdata.tpk does not support Unity {afi.file.Metadata.UnityVersion}; please update MelonLoader to v0.7.3+.");
+                return AudioEnableOutcome.SkippedNoTpk;
+            }
             var list = afi.file.GetAssetsOfType(AssetsTools.NET.Extra.AssetClassID.AudioManager);
             if (list == null || list.Count == 0)
                 return AudioEnableOutcome.SkippedUnexpectedLayout;
 
             var audioInfo = list[0];
+            long absStartLong = audioInfo.GetAbsoluteByteOffset(afi.file);
+            long byteSizeLong = audioInfo.ByteSize;
+            if (absStartLong < 0 || byteSizeLong <= 0 || byteSizeLong > 65536 || absStartLong + byteSizeLong > origBytes.LongLength)
+            {
+                log?.Invoke($"{logPrefix} Unexpected AudioManager bounds (offset=0x{absStartLong:X}, size={byteSizeLong}); skipping audio patch.");
+                return AudioEnableOutcome.SkippedUnexpectedLayout;
+            }
+            int absStart = (int)absStartLong;
+            int assetSize = (int)byteSizeLong;
+
             var baseField = am.GetBaseField(afi, audioInfo);
             var disableField = baseField?.Get("m_DisableAudio");
             if (disableField == null || disableField.IsDummy || disableField.Value == null)
@@ -96,39 +111,41 @@ internal static class R4GlobalAudioPatcher
             }
 
             disableField.Value.AsBool = false;
-            audioInfo.SetNewData(baseField);
 
-            byte[] newBytes;
-            using (var outMs = new MemoryStream(origBytes.Length))
+            byte[] newAssetBytes;
+            using (var outMs = new MemoryStream(assetSize))
             using (var writer = new AssetsTools.NET.AssetsFileWriter(outMs))
             {
-                afi.file.Write(writer, 0);
-                newBytes = outMs.ToArray();
+                writer.BigEndian = afi.file.Header.Endianness;
+                baseField!.Write(writer);
+                newAssetBytes = outMs.ToArray();
             }
             am.UnloadAllAssetsFiles();
 
-            if (newBytes.Length != origBytes.Length)
+            if (newAssetBytes.Length != assetSize)
             {
-                log?.Invoke($"{logPrefix} Unexpected globalgamemanagers size delta ({origBytes.Length} -> {newBytes.Length}); skipping audio patch.");
+                log?.Invoke($"{logPrefix} Unexpected AudioManager size delta ({assetSize} -> {newAssetBytes.Length}); skipping audio patch.");
                 return AudioEnableOutcome.SkippedUnexpectedLayout;
             }
 
             int diffCount = 0;
-            for (int i = 0; i < origBytes.Length; i++)
+            int localDiff = -1;
+            for (int i = 0; i < assetSize; i++)
             {
-                if (origBytes[i] != newBytes[i])
+                if (origBytes[absStart + i] != newAssetBytes[i])
                 {
                     diffCount++;
-                    diffIndex = i;
+                    localDiff = i;
                     if (diffCount > 1) break;
                 }
             }
 
-            if (diffCount != 1 || diffIndex < 0 || origBytes[diffIndex] != 1 || newBytes[diffIndex] != 0)
+            if (diffCount != 1 || localDiff < 0 || origBytes[absStart + localDiff] != 1 || newAssetBytes[localDiff] != 0)
             {
-                log?.Invoke($"{logPrefix} Unexpected globalgamemanagers diff layout (diffCount={diffCount}); skipping audio patch.");
+                log?.Invoke($"{logPrefix} Unexpected AudioManager diff layout (diffCount={diffCount}); skipping audio patch.");
                 return AudioEnableOutcome.SkippedUnexpectedLayout;
             }
+            diffIndex = absStart + localDiff;
         }
         catch (Exception ex)
         {

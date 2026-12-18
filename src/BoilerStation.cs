@@ -47,6 +47,7 @@ internal sealed partial class BoilerStation : IDisposable
     string repairText="";
     int openingRepairFrame=-1;
     static BoilerStation? active;
+    static bool pickerPatchWarned;
     MenuRequest requestedMenu;
     PickerMode pickerMode;
     int requestFrame;
@@ -97,6 +98,8 @@ internal sealed partial class BoilerStation : IDisposable
             prefix:new HarmonyMethod(typeof(BoilerStation),nameof(AllowBoilerFuel)),finalizer:restoreLimit);
         harmony.Patch(AccessTools.Method(typeof(Panel_PickWater),"Refresh"),
             postfix:new HarmonyMethod(typeof(BoilerStation),nameof(AfterPickerRefresh)));
+        harmony.Patch(AccessTools.Method(typeof(Panel_PickWater),nameof(Panel_PickWater.Enable)),
+            finalizer:new HarmonyMethod(typeof(BoilerStation),nameof(IsolatePickerEnableError)));
         harmony.Patch(AccessTools.Method(typeof(ButtonLegendContainer),"UpdateButton"),
             prefix:new HarmonyMethod(typeof(BoilerStation),nameof(BoilerLegend)));
     }
@@ -141,6 +144,16 @@ internal sealed partial class BoilerStation : IDisposable
     static void AfterPickerRefresh(Panel_PickWater __instance)
     {
         if(active?.picker==__instance && active.confirmLabel!=null)active.LabelPicker();
+    }
+
+    static Exception? IsolatePickerEnableError(Panel_PickWater __instance,bool __0,Exception? __exception)
+    {
+        if(__exception==null || active?.picker!=__instance || __instance.IsEnabled()!=__0)return __exception;
+        if(!pickerPatchWarned){
+            pickerPatchWarned=true;
+            MelonLogger.Warning($"TTAirship: isolated third-party exception in Panel_PickWater.Enable({__0}): {__exception}");
+        }
+        return null;
     }
 
     static void BoilerLegend(ButtonLegendContainer __instance,ref string localizationKey,int priority,ref bool localize)
@@ -353,7 +366,12 @@ internal sealed partial class BoilerStation : IDisposable
                     }));
                 panel.Enable(true);
                 CaptureAndLabelPicker(panel);
-            } catch {ReleasePicker();throw;}
+            } catch(Exception ex) {
+                ReleasePicker();
+                if(panel.IsEnabled())try{panel.Enable(false);}catch{}
+                MelonLogger.Warning($"TTAirship: failed to open snow picker cleanly: {ex}");
+                Notice(L10n.Pick("打开取水面板时遇到其他模组报错，已取消本次操作。","A mod error occurred while opening the water panel; action cancelled."));
+            }
             return;
         }
         var roomVol=ItemLiquidVolume.FromLiters(room);
@@ -386,7 +404,12 @@ internal sealed partial class BoilerStation : IDisposable
             }
             panel.Enable(true);
             CaptureAndLabelPicker(panel);
-        } catch {ReleasePicker();throw;}
+        } catch(Exception ex) {
+            ReleasePicker();
+            if(panel.IsEnabled())try{panel.Enable(false);}catch{}
+            MelonLogger.Warning($"TTAirship: failed to open carried-water picker cleanly: {ex}");
+            Notice(L10n.Pick("打开取水面板时遇到其他模组报错，已取消本次操作。","A mod error occurred while opening the water panel; action cancelled."));
+        }
     }
 
     void CaptureAndLabelPicker(Panel_PickWater panel)
