@@ -6,7 +6,7 @@ using System.Reflection;
 using UnityEngine;
 using static TTAirship.AirshipAsset;
 
-[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.13","Local integration")]
+[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.14","Local integration")]
 [assembly:MelonGame("Hinterland","TheLongDark")]
 [assembly:MelonPriority(200)]
 namespace TTAirship;
@@ -176,8 +176,8 @@ public sealed partial class Mod:MelonMod
 
             ready=true;
             LoggerInstance.Msg(degradedSubsystems.Count==0
-                ? "Ready. Survival airship signal flare enabled (1.1.13)."
-                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.13).");
+                ? "Ready. Survival airship signal flare enabled (1.1.14)."
+                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.14).");
         } catch(Exception ex){EnterVaultReadOnlyMode(ex);}
     }
     void Patch(Type type,string method,string? prefix,string? postfix)=>PatchCore(type,method,prefix,postfix);
@@ -279,6 +279,7 @@ public sealed partial class Mod:MelonMod
                 }
                 if(!loaded)return;
             }
+            if(ActiveSceneUnloaded)HandleUnloadedPrimarySceneIfNeeded();
             if(scene!=GameManager.m_ActiveScene || (ship!=null && ship.Root==null)){
                 EnterVoyageRegion();
                 if(scene!=GameManager.m_ActiveScene)return;

@@ -150,8 +150,14 @@ internal static partial class R14Furnishing
         pose.Rotation=new[]{rotation.x,rotation.y,rotation.z,rotation.w};
     }
 
+    internal static bool UsesCatalogPlaceable(int id)=>id is 1 or 2;
+
+    static string ItemAddress(R14Interior.Item item)
+        =>!item.Native || UsesCatalogPlaceable(item.Id)?R14Catalog.Address(item.Id):item.Address;
+
     internal static bool IsOldFittedModel(GameObject go,R4CargoKey key)
-        =>(key.InteriorId==19 && key.Name==MetalBench && go.transform.Find("OBJ_WorkBenchDrawer")==null)
+        =>(UsesCatalogPlaceable(key.InteriorId) && go.GetComponent<Placeable>()==null)
+          || (key.InteriorId==19 && key.Name==MetalBench && go.transform.Find("OBJ_WorkBenchDrawer")==null)
           || (key.InteriorId==50 && key.Name==FlatTelevision && go.transform.Find("OBJ_Television_LOD0")==null)
           || (key.InteriorId==90 && go.GetComponentInChildren<WaterSource>(true)?.GetComponent<MeshCollider>()?.sharedMesh?.name
               !="R14 "+R14Interior.Get(90).Parts[0])
@@ -162,21 +168,34 @@ internal static partial class R14Furnishing
     // restores it. Keep its original until the replacement has its inventory.
     internal static GameObject ReplaceFittedModel(GameObject old,R4CargoPose pose,Vector3 pos,Quaternion rot)
     {
-        var replacement=Create(pose.Key.InteriorId,pos,rot,false);
+        var replacement=Create(pose.Key.InteriorId,pos,rot,false,Mod.TakePreparedFurniture(pose.Key.InteriorId,pose.Key.Id));
         var original=old.GetComponent<Placeable>();
         var placement=replacement.GetComponent<Placeable>();
+        var suspended=new List<(GameObject Node,ObjectGuid Comp,string Id)>();
+        foreach(var og in old.GetComponentsInChildren<ObjectGuid>(true)){
+            if(og==null)continue;
+            var guid=ObjectGuid.MaybeGetGuidFromGameObject(og.gameObject);
+            if(!string.IsNullOrEmpty(guid))suspended.Add((og.gameObject,og,guid));
+        }
         try{
-            PlaceableManager.Remove(original);
+            foreach(var (_,comp,id) in suspended)Mod.SuspendObjectGuidForReplace(comp,id);
+            if(original!=null)PlaceableManager.Remove(original);
             old.SetActive(false);
             pose.Payload!.ApplyToExisting(replacement,pose.Key,pos,rot);
         }catch{
-            PlaceableManager.Remove(placement);
-            replacement.SetActive(false);UObject.Destroy(replacement);
-            old.SetActive(true);PlaceableManager.Add(original);PlaceableManager.SetActive(original,true);
+            if(placement!=null)PlaceableManager.Remove(placement);
+            replacement.SetActive(false);
+            Mod.CleanupReplacedObject(replacement);
+            UObject.Destroy(replacement);
+            old.SetActive(true);
+            foreach(var (node,_,id) in suspended)
+                if(node!=null && PdidTable.GetGameObject(id)==null)ObjectGuid.MaybeAttachObjectGuidAddOrReplace(node,id);
+            if(original!=null){PlaceableManager.Add(original);PlaceableManager.SetActive(original,true);}
             throw;
         }
-        // A delayed OnDestroy must not unregister the replacement's GUID.
-        original.m_Guid="";
+        // A delayed OnDestroy must not unregister the replacement's GUIDs or leave SCPlus dangling.
+        if(original!=null)original.m_Guid="";
+        Mod.CleanupReplacedObject(old);
         UObject.Destroy(old);
         return replacement;
     }
@@ -227,17 +246,24 @@ internal static partial class R14Furnishing
         }
     }
     static void SetupDecoration(GameObject go,R14Interior.Item item)=>SetupDecoration(go,
-        item.Native?item.Address:R14Catalog.Address(item.Id),R14FurnitureNames.Key(item.Id),V(item.Size),item.Wall,item.Native);
+        ItemAddress(item),R14FurnitureNames.Key(item.Id),V(item.Size),item.Wall,item.Native,!UsesCatalogPlaceable(item.Id));
 
     internal static void RestoreDecoration(GameObject go,string address,string name,int interiorId)
     {
         var item=interiorId>0 && interiorId<=R14Interior.Art.Value.Items.Length?R14Interior.Get(interiorId):null;
+        bool catalogFixture=UsesCatalogPlaceable(interiorId);
+        if(catalogFixture)address=R14Catalog.Address(interiorId);
         if(go.GetComponent<DecorationItem>() is {} existing){
             if(item!=null)SetDecorationName(existing,R14FurnitureNames.Key(interiorId),item.Native);
+            if(catalogFixture){
+                existing.m_AllowInInventory=false;
+                existing.m_DecorationPrefab=new(address);
+                if(go.GetComponent<Placeable>() is {} ep)ep.m_Addressable=new(address);
+            }
             return;
         }
         var size=go.GetComponentInChildren<Renderer>()?.bounds.size??Vector3.one;
-        SetupDecoration(go,address,item==null?name:R14FurnitureNames.Key(interiorId),size,item?.Wall??false,item?.Native??true);
+        SetupDecoration(go,address,item==null?name:R14FurnitureNames.Key(interiorId),size,item?.Wall??false,item?.Native??true,!catalogFixture);
         EnableFurnitureInteraction(go);
     }
     static void SetDecorationName(DecorationItem deco,string displayKey,bool native)
@@ -249,14 +275,14 @@ internal static partial class R14Furnishing
         }
         deco.m_DisplayName=new LocalizedString{m_LocalizationID=displayKey};
     }
-    static void SetupDecoration(GameObject go,string address,string display,Vector3 size,bool wall,bool native)
+    static void SetupDecoration(GameObject go,string address,string display,Vector3 size,bool wall,bool native,bool allowInInventory=true)
     {
         if(go.GetComponent<GearItem>()!=null)return;
         var deco=go.GetComponent<DecorationItem>();
         if(deco==null){
             var defaults=Prefab(DecorationDefaultsAddress).GetComponent<DecorationItem>();
             deco=go.AddComponent<DecorationItem>();
-            deco.m_AllowInInventory=true;
+            deco.m_AllowInInventory=allowInInventory;
             deco.m_ActionPicker=defaults.m_ActionPicker;
             // Vanilla's crate icon is also usable when an authored decoration
             // has neither its own inventory icon nor an optional icon provider.
@@ -268,6 +294,7 @@ internal static partial class R14Furnishing
                 if(c.gameObject.layer==vp_Layer.Default || c.gameObject.layer==vp_Layer.TerrainObject)c.gameObject.layer=vp_Layer.InteractiveProp;
             if(go.layer==vp_Layer.Default || go.layer==vp_Layer.TerrainObject)go.layer=vp_Layer.InteractiveProp;
         }
+        if(!allowInInventory)deco.m_AllowInInventory=false;
         SetDecorationName(deco,display,native);
         deco.m_DecorationPrefab=new(address);
         if(go.GetComponent<Placeable>() is {} placed)placed.m_Addressable=new(address);
@@ -285,6 +312,14 @@ internal static partial class R14Furnishing
     internal static GameObject Template(int id,Transform library)
     {
         var item=R14Interior.Get(id);
+        if(UsesCatalogPlaceable(id)){
+            var nativeGo=Build(id,Vector3.zero,Quaternion.identity,false,library);
+            if(id==2)foreach(var door in nativeGo.GetComponentsInChildren<BrokenDecorationInteraction>(true))
+                door.UpdateState(BrokenDecorationState.Repaired);
+            EnableFurnitureInteraction(nativeGo);
+            nativeGo.SetActive(true);
+            return nativeGo;
+        }
         // Old inventories may still request a former composed furnishing's address.
         if(id is 19 or 153)return Prefab(item.Address);
         if(item.Native)throw new InvalidDataException("Native item already has a game address: "+item.Name);
@@ -398,6 +433,11 @@ internal static partial class R14Furnishing
                 mark.localScale=new Vector3(1/scale.x,1/scale.y,1/scale.z);
                 mark.localPosition=Vector3.Scale(offset,mark.localScale);
                 R14Interior.FitParts(mark,item.Extra,true);
+            }
+            if(UsesCatalogPlaceable(id)){
+                var placement=go.GetComponent<Placeable>()??go.AddComponent<Placeable>();
+                placement.m_Guid="";
+                placement.m_Addressable=new(R14Catalog.Address(id));
             }
             SetupDecoration(go,item);
             return go;

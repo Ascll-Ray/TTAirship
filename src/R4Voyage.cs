@@ -45,6 +45,39 @@ public sealed partial class Mod
         PatchCore(typeof(LoadingZone),"OnTriggerStay",nameof(AllowGroundGate),null);
     }
 
+    static GameObject? activeSceneSentinel;
+    static bool sceneSentinelArmed;
+    internal static bool ActiveSceneUnloaded=>sceneSentinelArmed && activeSceneSentinel==null;
+
+    static void ArmActiveSceneSentinel()
+    {
+        if(activeSceneSentinel!=null)UnityEngine.Object.Destroy(activeSceneSentinel);
+        // HideInHierarchy ONLY (never DontSave / HideAndDontSave): Unity preserves
+        // DontSave objects across LoadScene, which would defeat unload detection.
+        activeSceneSentinel=new GameObject("TTAirship_SceneSentinel"){hideFlags=HideFlags.HideInHierarchy};
+        if(ship?.Root!=null && !string.IsNullOrEmpty(ship.Root.scene.name) &&
+           activeSceneSentinel.scene.name!=ship.Root.scene.name)
+            UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(activeSceneSentinel,ship.Root.scene);
+        sceneSentinelArmed=true;
+    }
+
+    static void ClearActiveSceneSentinel()
+    {
+        if(activeSceneSentinel!=null)UnityEngine.Object.Destroy(activeSceneSentinel);
+        activeSceneSentinel=null;
+        sceneSentinelArmed=false;
+    }
+
+    static void HandleUnloadedPrimarySceneIfNeeded()
+    {
+        if(!ActiveSceneUnloaded)return;
+        scene="";
+        nativePlacedRegion="";
+        EnterCargoRegion("");
+        sceneSentinelArmed=false;
+        activeSceneSentinel=null;
+    }
+
     static bool AllowGroundGate(Collider __0)=>!ready || faulted || vaultReadOnlyMode || !aboard || !IsPlayer(__0) || !RidingHull();
 
     static bool RidingHull()
@@ -62,6 +95,7 @@ public sealed partial class Mod
     }
     static void RestoreParkedShipDuringLoad()
     {
+        HandleUnloadedPrimarySceneIfNeeded();
         if(!loadingExistingSlot || scene.Length!=0 || !ready || faulted || vaultReadOnlyMode || GameManager.IsMainMenuActive() || GameManager.IsStoryMode())return;
         string region=GameManager.m_ActiveScene;
         if(string.IsNullOrEmpty(region))return;
@@ -82,6 +116,7 @@ public sealed partial class Mod
     }
     static void BeforeNativePlayerPlacement(out RiderPose? __state)
     {
+        HandleUnloadedPrimarySceneIfNeeded();
         RestoreParkedShipDuringLoad();
         RememberLateRider(out __state);
     }
@@ -152,6 +187,15 @@ public sealed partial class Mod
         if(string.IsNullOrEmpty(voyageSlot))return;
         voyage=R4VoyageStore.Load(voyageSlot,GameManager.m_ActiveScene,loadingExistingSlot);
         RestoreCargoLedger(voyage.CargoLedger);
+        NormalizeLegacyDummyPotCargo(voyage.Vessel);
+        var upgradedIds=new HashSet<string>(StringComparer.Ordinal);
+        UpgradeLegacyCatalogPlaceables(voyage.Vessel,upgradedIds);
+        foreach(var list in voyage.Legacy.Values)
+            foreach(var moored in list){
+                NormalizeLegacyDummyPotCargo(moored);
+                UpgradeLegacyCatalogPlaceables(moored,upgradedIds);
+            }
+        UpgradeLegacyCatalogLedger(upgradedIds);
         loaded=true;
     }
 
@@ -165,14 +209,15 @@ public sealed partial class Mod
         }
         if(!loaded || voyageSlot!=SaveGameSystem.GetCurrentSaveName())return;
         try{
+            bool liveScene=!ActiveSceneUnloaded && scene==GameManager.m_ActiveScene && cargoRegion==GameManager.m_ActiveScene;
             bool atDeparture=issuedTravel && voyage.Passage!=null && GameManager.m_ActiveScene==voyage.Region;
             bool fadingAtSource=atDeparture && !departureSealed;
-            if(signalDescent!=null && !cargoRestorePending && ship!=null && scene==GameManager.m_ActiveScene && voyage.Vessel is {} landing){
+            if(liveScene && signalDescent!=null && !cargoRestorePending && ship!=null && voyage.Vessel is {} landing){
                 // Keep the landing coordinates, but save and mask the actual onboard objects.
                 landing.Cargo=SnapshotCargo();
                 landing.InteriorPending=InteriorPending();
-            }else if(signalDescent==null && !cargoRestorePending && (fadingAtSource || voyage.Passage==null) &&
-               ship?.Root!=null && scene==GameManager.m_ActiveScene){
+            }else if(liveScene && signalDescent==null && !cargoRestorePending && (fadingAtSource || voyage.Passage==null) &&
+               ship?.Root!=null){
                 if(!faulted)voyage.Park(scene,fadingAtSource?CaptureDepartureState(voyage.Passage!,RidingHull()):Snapshot());
                 else if(voyage.ParkedIn(scene) is {} parked){
                     parked.Aboard=false;parked.ResumeBlockedSeat=false;parked.ClimbedLadder=null;
@@ -184,9 +229,11 @@ public sealed partial class Mod
             voyage.CargoLedger=SnapshotCargoLedger();
             var record=atDeparture?voyage.ParkedCheckpoint():voyage;
             R4VoyageStore.Write(voyageSlot,__0,JsonSerializer.Serialize(record));
-            SetSavedCargoMask(voyage.ParkedIn(scene));
-            cargoSaveAuthoritative=true;
-            PrepareSaveMaskSentinel();
+            if(liveScene){
+                SetSavedCargoMask(voyage.ParkedIn(scene));
+                cargoSaveAuthoritative=true;
+                PrepareSaveMaskSentinel();
+            }
         }catch(Exception ex){MelonLogger.Error(ex);Notice(L10n.Pick("飞艇本次保存失败。货物仍由游戏保存，请查看日志。","The airship could not be saved. The game still handles cargo saving. See the log for details."));}
     }
 
@@ -203,6 +250,7 @@ public sealed partial class Mod
 
     static void ResetVoyage()
     {
+        ClearActiveSceneSentinel();
         peekedVoyageState=null;
         ReleaseMapLocation();
         loadingExistingSlot=awaitingLatePlacement=false;voyageSlot="";retryVoyageLoad=0;
@@ -221,6 +269,7 @@ public sealed partial class Mod
         DisposeShip();buildingArrival=null;cargoRestorePending=false;
         scene=GameManager.m_ActiveScene;regionFrame=Time.frameCount;stablePlacementFrames=0;
         EnterCargoRegion(scene);
+        ArmActiveSceneSentinel();
         R4IronRoad.Reset();
         R4IronRoad.Refresh(scene);
         airways=R4AirRoutes.From(scene);approachHint="";ResetArrivalSearch();

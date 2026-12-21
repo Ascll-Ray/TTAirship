@@ -268,7 +268,7 @@ public sealed partial class Mod
                 }
                 if(item==placementCommitted)FinishConfirmedPlacement(item);
                 else if(!CommitPlacement(item,i==0?pendingPlacement??placementAnchor:null))
-                    CargoWorldPlacement(item);
+                    CargoConfirmedMeshWorldPlacement(item);
                 ReleaseConfirmedShoreClaim(item);
             }else if(i==0 && __state.DestroyOnCancel){
                 RemoveWarmingDummyPot(item.GetInstanceID(),releaseClaim:true);
@@ -400,6 +400,12 @@ public sealed partial class Mod
     {
         if(CargoIsStored(item))CargoLifted(item);
         else if(!CargoInPlayerUse(item))CargoPlaced(item);
+    }
+
+    static void CargoConfirmedMeshWorldPlacement(GameObject item)
+    {
+        if(CargoIsStored(item))CargoLifted(item);
+        else if(!CargoInPlayerUse(item))CargoPlaced(item,allowDetachExternalInterior:true);
     }
 
     static void CargoGearDropped(GearItem? __result,bool __2)

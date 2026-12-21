@@ -63,7 +63,7 @@ internal sealed class R4LegacyCargo
     internal static bool OwnedElsewhere(R4CargoKey key)
     {
         if(string.IsNullOrEmpty(key.Id))return false;
-        if(PdidTable.GetGameObject(key.Id)!=null || R4CargoIdentity.RegisteredFurniture(key.Id)!=null)return true;
+        if(PdidTable.GetGameObject(key.Id)!=null || R4CargoIdentity.HasCompetingPlaceableRecord(key.Id))return true;
         var spawned=CustomSpawnedItemManager.s_Items;
         if(spawned!=null)foreach(var item in spawned)if(item!=null && item.Guid==key.Id)return true;
         return false;
@@ -169,6 +169,8 @@ internal sealed class R4LegacyCargo
             switch(key.Kind){
                 case "placeable":
                     var furniture=created.GetComponent<Placeable>();
+                    if(R4CargoIdentity.HasCompetingPlaceableRecord(id,furniture))
+                        throw new InvalidDataException("家具身份已被背包、容器或场景占用 "+key.Name);
                     var data=place?.m_Serialized??furniture.Serialize();
                     data.m_Position=pos;data.m_Rotation=rot;data.m_ActiveSelf=true;
                     R4CargoPayload.PurgePlaceableRegistration(furniture,id);

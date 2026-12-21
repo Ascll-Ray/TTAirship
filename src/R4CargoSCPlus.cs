@@ -71,7 +71,9 @@ public sealed partial class Mod
                 filtered.Add(entry);continue;
             }
             string? authored=(string?)scScene!.GetValue(c);
-            if(__0 || scDuped?.GetValue(c) is true || string.IsNullOrEmpty(authored) ||
+            if(__0 || scDuped?.GetValue(c) is true || scInstance?.GetValue(c) is true ||
+                R14Furnishing.LayoutId(c.gameObject)>0 || IsFittedInteriorRoot(c.gameObject) ||
+                string.IsNullOrEmpty(authored) ||
                 authored!=cargoRegion && !authored.StartsWith(cargoRegion+"_",StringComparison.Ordinal))continue;
             filtered.Add(entry);tombstones.Add(c.gameObject.GetInstanceID());
         }
@@ -89,5 +91,83 @@ public sealed partial class Mod
         scState!.SetValue(__result,Enum.ToObject(scState.FieldType,1)); // SCPlus.CarryableState.Removed
         scProxyName!.SetValue(__result,scName!.GetValue(__instance));scProxyScene!.SetValue(__result,scScene!.GetValue(__instance));
         scProxyPosition!.SetValue(__result,scPosition!.GetValue(__instance));scData!.SetValue(__result,"");
+    }
+
+    static bool IsRootInStorage(GameObject root)
+    {
+        var gear=root.GetComponent<GearItem>();
+        if(gear!=null)return gear.m_InPlayerInventory || gear.IsInsideContainer() || gear.IsMarkedForNextUpdateDestroy();
+        var decor=root.GetComponent<DecorationItem>();
+        if(decor==null)return false;
+        var inv=GameManager.GetInventoryComponent();
+        if(inv!=null && inv.DecorationInInventory(decor))return true;
+        var cont=root.GetComponentInParent<Container>();
+        return cont!=null && cont.m_DecorationItems?.Contains(decor)==true;
+    }
+
+    static bool ScGhostHasLiveUserContents(GameObject root)
+    {
+        foreach(var bin in root.GetComponentsInChildren<Container>(true))
+            if(bin!=null && (bin.m_Items is {Count:>0} || bin.m_DecorationItems is {Count:>0} || bin.m_GearToInstantiate is {Count:>0}))
+                return true;
+        foreach(var pt in root.GetComponentsInChildren<GearPlacePoint>(true))
+            if(pt!=null && R4CargoPayload.IsLiveSlotOccupant(pt.GetPlacedGear()))return true;
+        foreach(var pot in root.GetComponentsInChildren<CookingPotItem>(true))
+            if(pot!=null && (pot.m_GearItemBeingCooked!=null || !string.IsNullOrEmpty(pot.m_GearItemGUIDFromDeserialize)))
+                return true;
+        foreach(var cure in root.GetComponentsInChildren<CuringStorage>(true))
+            if(cure!=null && cure.enabled &&
+               (cure.m_State?.m_CuringItems is {Count:>0} || (cure.m_State!=null && cure.m_State.m_SaltStorage.m_Units>0) ||
+                cure.m_AddedSalt is {Count:>0} || cure.m_NewItems is {Count:>0}))
+                return true;
+        foreach(var fp in root.GetComponentsInChildren<FramedPhoto>(true))
+            if(fp!=null && !string.IsNullOrEmpty(fp.m_State?.m_PhotoID))return true;
+        foreach(var fire in root.GetComponentsInChildren<Fire>(true))
+            if(fire!=null && (fire.IsBurning() || fire.GetRemainingLifeTimeSeconds()>0f))return true;
+        return false;
+    }
+
+    static partial void SuspendReplacedObjectGuid(ObjectGuid comp,string id)
+    {
+        try{if(comp!=null)Il2CppTLD.PDID.PdidTable.RuntimeUnregister(comp,false);}catch{}
+        if(!string.IsNullOrEmpty(id))try{Il2CppTLD.PDID.PdidTable.RuntimeUnregister(id);}catch{}
+    }
+
+    static partial void FinalizeReplacedFurniture(GameObject old)
+    {
+        if(old==null)return;
+        try{
+            if(scList?.GetValue(null) is IList list){
+                for(int i=list.Count-1;i>=0;i--)
+                    if(list[i] is Component c && c!=null && c.gameObject==old)list.RemoveAt(i);
+            }
+        }catch{}
+        foreach(var og in old.GetComponentsInChildren<ObjectGuid>(true)){
+            if(og==null)continue;
+            try{Il2CppTLD.PDID.PdidTable.RuntimeUnregister(og,false);}catch{}
+            try{UnityEngine.Object.Destroy(og);}catch{}
+        }
+    }
+
+    static partial void EvictStrayScGhost(string id,ref bool evicted)
+    {
+        if(evicted || string.IsNullOrEmpty(id))return;
+        var ghost=Il2CppTLD.PDID.PdidTable.GetGameObject(id);
+        if(ghost==null)return;
+        var root=R4CargoIdentity.Root(ghost);
+        if(root==null || deckItems.ContainsKey(root.GetInstanceID()) ||
+           localShoreDecorations.Values.Contains(root) ||
+           IsRootInStorage(root) || CargoInPlayerUse(root))return;
+        Component? scComp=null;
+        try{scComp=getScComponent?.Invoke(root,null) as Component;}catch{}
+        if(scComp==null)return;
+        bool isGhostLike=!root.activeInHierarchy || root.GetComponent<Il2CppTLD.Placement.Placeable>()==null;
+        if(!isGhostLike || ScGhostHasLiveUserContents(root))return;
+        FinalizeReplacedFurniture(root);
+        try{Il2CppTLD.PDID.PdidTable.RuntimeUnregister(id);}catch{}
+        root.SetActive(false);
+        UnityEngine.Object.Destroy(root);
+        evicted=true;
+        MelonLoader.MelonLogger.Warning($"[TTAirship] 已清理 SCPlus 残留的幽灵对象，避免占用飞艇家具身份 {id}。");
     }
 }

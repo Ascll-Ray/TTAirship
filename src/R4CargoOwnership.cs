@@ -35,10 +35,17 @@ public sealed partial class Mod
 
     static Dictionary<string,List<R4CargoKey>> SnapshotCargoLedger()
     {
-        if(cargoRegion==GameManager.m_ActiveScene && retiredCargo.TryGetValue(cargoRegion,out var rows))
+        if(!ActiveSceneUnloaded && cargoRegion==GameManager.m_ActiveScene && retiredCargo.TryGetValue(cargoRegion,out var rows))
             foreach(var key in rows.ToArray()){
                 if(!localShoreDecorations.TryGetValue(CargoToken(key),out var root))continue;
                 if(root==null){ReleaseCargoClaim(key);continue;}
+                if(key.Kind=="placeable" && key.ShoreDecoration!=null){
+                    if(!CargoInPlayerUse(root) && !CargoIsStored(root) &&
+                       root.GetComponent<Placeable>() is {} sp && !sp.m_Invalidated &&
+                       R4CargoIdentity.ReadPlacementState(sp,out bool sm)==PlacementState.Active && sm)
+                        ReleaseCargoClaim(key);
+                    continue;
+                }
                 if(!CargoInPlayerUse(root) && !CargoIsStored(root))CaptureShoreDecoration(key,root);
             }
         return retiredCargo;
@@ -111,6 +118,37 @@ public sealed partial class Mod
         }
     }
     static bool CanSaveShoreDecoration(R4CargoKey key)=>key.Kind=="decoration" && (key.BakedPath!=null || key.InteriorId>0) && key.ScName==null;
+    static partial void UpgradeLegacyCatalogLedger(HashSet<string>? upgradedIds)
+    {
+        foreach(var list in retiredCargo.Values){
+            foreach(var claim in list){
+                if(claim.Kind=="decoration" && (R14Furnishing.UsesCatalogPlaceable(claim.InteriorId) ||
+                   (upgradedIds!=null && !string.IsNullOrEmpty(claim.Id) && upgradedIds.Contains(claim.Id)))){
+                    claim.Kind="placeable";
+                    if(string.IsNullOrEmpty(claim.Name) && R14Furnishing.UsesCatalogPlaceable(claim.InteriorId))
+                        claim.Name=claim.InteriorId==1?"INTERACTIVE_StoveMetalA":"CONTAINER_KitchenCabinetBSink";
+                    claim.ScName=claim.ScNativeScene=null;
+                    claim.ScOrigin=null;
+                    if(claim.ShoreDecoration?.Payload is {} payload){
+                        if(R14Furnishing.UsesCatalogPlaceable(claim.InteriorId))
+                            payload.Address=R14Catalog.Address(claim.InteriorId);
+                        if(string.IsNullOrEmpty(payload.Body) && !string.IsNullOrEmpty(payload.Address))
+                            payload.Body=SynthesizeCatalogPlaceableBody(claim,payload,claim.ShoreDecoration.Position,claim.ShoreDecoration.Rotation);
+                        else if(!string.IsNullOrEmpty(payload.Body) && !string.IsNullOrEmpty(payload.Address)){
+                            try{
+                                var bodyData=Utils.DeserializeObject<Il2CppTLD.Placement.PlaceableSaveData>(payload.Body);
+                                if(bodyData!=null){
+                                    bodyData.m_Addressable=new(payload.Address);
+                                    if(!string.IsNullOrEmpty(claim.Name))bodyData.m_Name=claim.Name;
+                                    payload.Body=Utils.SerializeObject(bodyData);
+                                }
+                            }catch{}
+                        }
+                    }
+                }
+            }
+        }
+    }
     static void CaptureShoreDecoration(R4CargoKey key,GameObject root)
     {
         localShoreDecorations[CargoToken(key)]=root;
@@ -123,7 +161,7 @@ public sealed partial class Mod
     {
         var row=key.ShoreDecoration;
         if(row==null || localShoreDecorations.ContainsKey(CargoToken(key)))return;
-        var root=PdidTable.GetGameObject(key.Id);
+        var root=R4CargoIdentity.TryFindSaved(key)??PdidTable.GetGameObject(key.Id);
         if(root!=null){
             if(root.GetComponent<DecorationItem>() is {} decor && decor!=null &&
                (GameManager.GetInventoryComponent()?.DecorationInInventory(decor)==true ||
@@ -136,6 +174,8 @@ public sealed partial class Mod
         try{
             var pos=V(row.Position);var rot=CargoRotation(row.Rotation);
             if(root==null)root=row.Payload.Restore(key,pos,rot);
+            else if(R14Furnishing.IsOldFittedModel(root,key))
+                root=R14Furnishing.ReplaceFittedModel(root,new(){Key=key,Payload=row.Payload},pos,rot);
             else row.Payload.ApplyToExisting(root,key,pos,rot);
             localShoreDecorations[CargoToken(key)]=root;
         }catch(Exception ex){ReportCargoProblem(key,ex);}

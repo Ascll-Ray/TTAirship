@@ -758,7 +758,7 @@ public sealed partial class Mod
         var rotation=support.rotation*anchor.SurfaceRotation;
         bool moved=(position-t.position).sqrMagnitude>1e-10f || Quaternion.Angle(rotation,t.rotation)>.001f;
         if(moved)t.SetPositionAndRotation(position,rotation);
-        bool registered=RegisterCargo(root,contact.Value);
+        bool registered=RegisterCargo(root,contact.Value,allowDetachExternalInterior:true);
         if(moved)Physics.SyncTransforms();
         return registered;
     }

@@ -301,20 +301,50 @@ public sealed partial class Mod
             LastWorld=A(item.position),LastRotation=CargoArray(item.rotation)};
     }
 
-    static bool BindSupported(GameObject root,bool forceSettle=false)
+    static bool BindSupported(GameObject root,bool forceSettle=false,bool allowDetachExternalInterior=false)
     {
-        if(CargoInPlayerUse(root) || !R4CargoIdentity.TryDescribe(root,false,out var info))return false;
+        if(CargoInPlayerUse(root) || (!allowDetachExternalInterior && R4CargoIdentity.IsUnderExternalMasterInterior(root.transform)) ||
+           !R4CargoIdentity.TryDescribe(root,false,out var info))return false;
         var rb=root.GetComponent<Rigidbody>();
         if(!forceSettle && rb!=null && !rb.isKinematic && !rb.IsSleeping() &&
             (rb.linearVelocity.sqrMagnitude>.035f*.035f || rb.angularVelocity.sqrMagnitude>.12f*.12f))return false;
         float floorGap=rb!=null && !rb.isKinematic && !IsInsideEnclosedCabin(ship!,root) ? .015f : .11f;
         var contact=SupportedCargo(root,info.Kind is "decoration" or "placeable",floorGap,allowCabinFallback:true);
-        return contact.HasValue && RegisterCargo(root,contact.Value);
+        return contact.HasValue && RegisterCargo(root,contact.Value,allowDetachExternalInterior);
     }
 
-    static bool RegisterCargo(GameObject root,CargoContact contact)
+    static void DetachExternalCargoHierarchy(GameObject root)
     {
-        if(IsGearInDeckSlot(root) || !R4CargoIdentity.TryDescribe(root,true,out var key))return false;
+        if(ship?.Root==null || root==null)return;
+        var parent=root.transform.parent;
+        if(parent!=null && DeckOwner(parent)==null && !parent.IsChildOf(ship.Root.transform) &&
+           (parent.name!="DesignPlaceables" || R4CargoIdentity.IsUnderExternalMasterInterior(parent)))
+            root.transform.SetParent(null,true);
+        if(!string.IsNullOrEmpty(root.scene.name) && !string.IsNullOrEmpty(ship.Root.scene.name) &&
+           root.scene.name!=ship.Root.scene.name && root.transform.parent==null)
+            UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(root,ship.Root.scene);
+    }
+
+    static bool RegisterCargo(GameObject root,CargoContact contact,bool allowDetachExternalInterior=false)
+    {
+        if(IsGearInDeckSlot(root))return false;
+        if(!allowDetachExternalInterior && R4CargoIdentity.IsUnderExternalMasterInterior(root.transform))return false;
+        if(!R4CargoIdentity.TryDescribe(root,false,out _))return false;
+        var prevParent=root.transform.parent;
+        var prevScene=root.scene;
+        DetachExternalCargoHierarchy(root);
+        R4CargoKey key=null!;
+        bool described=false;
+        try{
+            described=R4CargoIdentity.TryDescribe(root,true,out key);
+        }finally{
+            if(!described){
+                if(prevParent!=null && root.transform.parent!=prevParent)root.transform.SetParent(prevParent,true);
+                if(!string.IsNullOrEmpty(prevScene.name) && root.scene.name!=prevScene.name && root.transform.parent==null)
+                    UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(root,prevScene);
+            }
+        }
+        if(!described)return false;
         RecoverAuthoredPath(key);
         ForgetSavedCargo(root);
         AssignSupport(AttachCargo(root,CargoPose(root,key)),contact);
@@ -323,16 +353,10 @@ public sealed partial class Mod
 
     static DeckItem AttachCargo(GameObject root,R4CargoPose pose)
     {
-        // A freshly restored Placeable can live under the persistent placement
-        // category. Put its scene lifetime with the hull so an ordinary walk
-        // through a door unloads the actual cabinet and its child contents.
-        if(root.scene.name=="DontDestroyOnLoad" && ship!=null && ship.Root.scene.name!="DontDestroyOnLoad"){
-            var parent=root.transform.parent;
-            if(parent==null || DeckOwner(parent)==null){
-                root.transform.SetParent(null,true);
-                UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(root,ship.Root.scene);
-            }
-        }
+        // A freshly restored Placeable (or detached SI clone) can live under an
+        // external parent or persistent placement category. Move its scene lifetime
+        // with the hull so ordinary transitions unload the cabinet and its contents.
+        DetachExternalCargoHierarchy(root);
         int id=root.GetInstanceID();
         if(deckItems.Remove(id,out var old))old.Release();
         var item=new DeckItem(root,pose);
@@ -372,7 +396,7 @@ public sealed partial class Mod
             || key.Id.Length>0 && s.Key.Kind==key.Kind && s.Key.Id==key.Id);
     }
 
-    static void CargoPlaced(GameObject candidate)
+    static void CargoPlaced(GameObject candidate,bool allowDetachExternalInterior=false)
     {
         if(hydratingCargo || ship==null || scene!=GameManager.m_ActiveScene)return;
         var root=R4CargoIdentity.Root(candidate);
@@ -389,7 +413,7 @@ public sealed partial class Mod
         TryHandOffDeckSlotPlacement(root,ref handedOffToSlot);
         if(handedOffToSlot)return;
         int id=ResetCargoForPlacement(root);
-        if(BindSupported(root))return;
+        if(BindSupported(root,forceSettle:false,allowDetachExternalInterior:allowDetachExternalInterior))return;
         ReleaseConfirmedShoreClaim(root);
         if(NearCargoDeck(root))
             settlingCargo[id]=(root,Time.unscaledTime+4);
@@ -497,7 +521,7 @@ public sealed partial class Mod
         var nestedRoots=deckItems.Values.Where(i=>i.Root!=null).SelectMany(i=>NestedCargoGear(i.Root))
             .Select(g=>g.gameObject.GetInstanceID()).ToHashSet();
         foreach(var item in deckItems.Values.ToArray()){
-            if(item.Root!=null && nestedRoots.Contains(item.Root.GetInstanceID())){
+            if(item.Root!=null && (nestedRoots.Contains(item.Root.GetInstanceID()) || IsLiveDummyPotObject(item.Root) || IsDummyPotCargoKey(item.Pose.Key))){
                 // A previously loose pot or ingredient can enter a native slot
                 // after placement. The parent now positions and serializes it.
                 HandOffNestedStanding(item);continue;
@@ -527,8 +551,15 @@ public sealed partial class Mod
                     item.Pose.PreferNative=false;
                     RememberCargoClaim(item.Pose.Key);
                 }catch(Exception ex){
-                    // Leave this live object in the native save. Its previous snapshot may be stale.
-                    item.Pose.PreferNative=true;
+                    // Keep the last valid payload for objects vanilla cannot natively save
+                    // (e.g. non-baked decorations without Placeable/GearItem). Otherwise
+                    // leave this live object in the native save because its snapshot may be stale.
+                    bool unsaveableNative=item.Pose.Payload!=null && item.Pose.Key.Kind=="decoration" &&
+                        string.IsNullOrEmpty(item.Pose.Key.BakedPath) &&
+                        item.Root!.GetComponent<Il2CppTLD.Placement.Placeable>()==null &&
+                        item.Root!.GetComponent<GearItem>()==null &&
+                        item.Root!.GetComponent<Il2CppTLD.Gameplay.DropppedDecorationStorageCustomSpawnedItem>()==null;
+                    item.Pose.PreferNative=!unsaveableNative;
                     ReportCargoProblem(item.Pose.Key,ex);
                 }
             }
@@ -540,10 +571,13 @@ public sealed partial class Mod
         void CollectNested(R4CargoPayload payload){
             foreach(var part in payload.Parts){
                 if(part.Attached is {} attached){sockets.Add(CargoToken(attached.Key));CollectNested(attached.Item);}
-                if(part.Decorations!=null)foreach(var decor in part.Decorations)CollectNested(decor.Item);
+                if(part.Decorations!=null)foreach(var decor in part.Decorations){
+                    if(!string.IsNullOrEmpty(decor.Key.Id))sockets.Add(CargoToken(decor.Key));
+                    CollectNested(decor.Item);
+                }
             }
         }
-        foreach(var row in result)if(row.Payload!=null)CollectNested(row.Payload);
+        foreach(var row in result)if(row.Payload!=null && !row.PreferNative)CollectNested(row.Payload);
         AppendWarmingDummyManifest(result,frozen);
         return result.Where(i=>!sockets.Contains(CargoToken(i.Key))).ToArray();
     }
@@ -716,9 +750,197 @@ public sealed partial class Mod
         MelonLoader.MelonLogger.Msg("[TTAirship] 已自动移除炉灶默认装饰水壶，腾出炉眼位置。");
     }
 
+    internal static string SynthesizeCatalogPlaceableBody(R4CargoKey key,R4CargoPayload payload,float[]? worldPos=null,float[]? worldRot=null)
+    {
+        var pos=worldPos is {Length:3}?V(worldPos):Vector3.zero;
+        var rot=worldRot is {Length:4}?CargoRotation(worldRot):Quaternion.identity;
+        var scale=payload.Scale is {Length:3}?V(payload.Scale):Vector3.one;
+        var data=new Il2CppTLD.Placement.PlaceableSaveData{
+            m_Name=key.Name,
+            m_Addressable=new(payload.Address),
+            m_Position=pos,
+            m_Rotation=rot,
+            m_Scale=scale,
+            m_ActiveSelf=payload.Active
+        };
+        return Utils.SerializeObject(data);
+    }
+
+    internal static void UpgradeLegacyCatalogPlaceables(SavedShip? state,HashSet<string>? upgradedIds=null)
+    {
+        if(state?.Cargo==null || state.Cargo.Length==0)return;
+        void UpgradeEntry(R4CargoKey key,R4CargoPayload? payload,float[]? worldPos,float[]? worldRot,bool topLevel,R4CargoPose? pose){
+            if(R14Furnishing.UsesCatalogPlaceable(key.InteriorId)){
+                key.ScName=key.ScNativeScene=null;
+                key.ScOrigin=null;
+                if(payload!=null)payload.ScPlus=null;
+                if(string.IsNullOrEmpty(key.Name))
+                    key.Name=key.InteriorId==1?"INTERACTIVE_StoveMetalA":"CONTAINER_KitchenCabinetBSink";
+                if(key.Kind=="decoration"){
+                    if(string.IsNullOrEmpty(key.Id))key.Id=Guid.NewGuid().ToString("D");
+                    (upgradedIds??=new(StringComparer.Ordinal)).Add(key.Id);
+                    key.Kind="placeable";
+                }
+                if(payload!=null){
+                    payload.Address=R14Catalog.Address(key.InteriorId);
+                    if(string.IsNullOrEmpty(payload.Body))
+                        payload.Body=SynthesizeCatalogPlaceableBody(key,payload,worldPos,worldRot);
+                    else{
+                        try{
+                            var bodyData=Utils.DeserializeObject<Il2CppTLD.Placement.PlaceableSaveData>(payload.Body);
+                            if(bodyData!=null){
+                                bodyData.m_Addressable=new(payload.Address);
+                                if(!string.IsNullOrEmpty(key.Name))bodyData.m_Name=key.Name;
+                                payload.Body=Utils.SerializeObject(bodyData);
+                            }
+                        }catch{}
+                    }
+                    if(topLevel && pose!=null && pose.PreferNative){
+                        pose.PreferNative=false;
+                        pose.NativeRegion=null;
+                    }
+                }
+            }
+            if(payload?.Parts==null)return;
+            foreach(var part in payload.Parts){
+                if(part.Attached is {} att)
+                    UpgradeEntry(att.Key,att.Item,worldPos,worldRot,false,null);
+                if(part.Decorations!=null)foreach(var dec in part.Decorations)
+                    UpgradeEntry(dec.Key,dec.Item,worldPos,worldRot,false,null);
+            }
+        }
+        foreach(var row in state.Cargo){
+            if(row?.Valid!=true)continue;
+            UpgradeEntry(row.Key,row.Payload,row.LastWorld,row.LastRotation,true,row);
+        }
+        foreach(var row in state.Cargo){
+            if(row?.Valid!=true || row.SupportKey is not {Kind:"decoration"} sk)continue;
+            if(R14Furnishing.UsesCatalogPlaceable(sk.InteriorId) ||
+               (upgradedIds!=null && !string.IsNullOrEmpty(sk.Id) && upgradedIds.Contains(sk.Id)))
+                sk.Kind="placeable";
+        }
+        if(upgradedIds is {Count:>0})UpgradeLegacyCatalogLedger(upgradedIds);
+    }
+
+    internal static void EvictStrayScGhostForRestore(R4CargoKey key)
+    {
+        bool evicted=false;
+        EvictStrayScGhost(key.Id,ref evicted);
+    }
+
+    internal static void SuspendObjectGuidForReplace(ObjectGuid comp,string id)
+        => SuspendReplacedObjectGuid(comp,id);
+
+    internal static void CleanupReplacedObject(GameObject old)
+        => FinalizeReplacedFurniture(old);
+
+    internal static bool IsDummyPotCargoKey(R4CargoKey? key)
+        => key!=null && key.Kind=="gear" && !string.IsNullOrEmpty(key.Name) &&
+           key.Name.StartsWith("GEAR_CookingPotDummy",StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsLiveDummyPotObject(GameObject? root)
+        => root!=null && root.GetComponent<CookingPotItem>() is {} pot && pot!=null && pot.IsDummyPot();
+
+    internal static bool IsForeignDeckParent(Transform? parent,Transform? allowedOwner)
+    {
+        if(parent==null)return false;
+        if(allowedOwner!=null && (parent==allowedOwner || parent.IsChildOf(allowedOwner)))return false;
+        return DeckOwns(parent);
+    }
+
+    internal static void DropDummyDeckTracking(GameObject? dummyRoot)
+    {
+        if(dummyRoot==null)return;
+        ReleaseWarmingByRoot(dummyRoot);
+        DropDummySlotTracking(dummyRoot);
+        int id=dummyRoot.GetInstanceID();
+        settlingCargo.Remove(id);
+        looseProps.Remove(id);
+        checkStandingItems.Remove(id);
+        ForgetSavedCargo(dummyRoot);
+        if(deckItems.Remove(id,out var old)){
+            old.Frozen=null;
+            ReleaseCargoClaim(old.Pose.Key);
+            changedSupports.Add(id);
+        }
+    }
+
+    static void CollectClaimedPayloadIds(R4CargoPayload? payload,HashSet<string> claimedIds)
+    {
+        if(payload?.Parts==null)return;
+        foreach(var part in payload.Parts){
+            if(part.Attached is {} att){
+                if(!string.IsNullOrEmpty(att.Key?.Id))claimedIds.Add(att.Key.Id);
+                CollectClaimedPayloadIds(att.Item,claimedIds);
+            }
+            if(part.Decorations!=null){
+                foreach(var dec in part.Decorations){
+                    if(!string.IsNullOrEmpty(dec.Key?.Id))claimedIds.Add(dec.Key.Id);
+                    CollectClaimedPayloadIds(dec.Item,claimedIds);
+                }
+            }
+        }
+    }
+
+    static void RetireLiveDummyPotGhost(string? id)
+    {
+        if(string.IsNullOrEmpty(id))return;
+        var live=Il2CppTLD.PDID.PdidTable.GetGameObject(id);
+        if(live==null)return;
+        var pot=live.GetComponent<CookingPotItem>();
+        if(pot==null || (!pot.IsDummyPot() && live.GetComponent<GearItem>()?.m_DisableSerialization!=true))return;
+        var food=pot.m_GearItemBeingCooked;
+        pot.m_GearItemBeingCooked=null;
+        if(food!=null && food.gameObject!=null && food.transform.IsChildOf(live.transform))
+            food.transform.SetParent(null,true);
+        DropDummyDeckTracking(live);
+        live.SetActive(false);
+        if(live.GetComponent<GearItem>() is {} gi && gi!=null)GearManager.DestroyGearObject(gi);
+        else UnityEngine.Object.Destroy(live);
+    }
+
+    internal static void NormalizeLegacyDummyPotCargo(SavedShip? state)
+    {
+        if(state?.Cargo==null || state.Cargo.Length==0)return;
+        bool anyDummy=false;
+        for(int i=0;i<state.Cargo.Length;i++){
+            if(state.Cargo[i]!=null && IsDummyPotCargoKey(state.Cargo[i].Key)){anyDummy=true;break;}
+        }
+        if(!anyDummy)return;
+
+        var claimedIds=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var row in state.Cargo){
+            if(row==null || IsDummyPotCargoKey(row.Key))continue;
+            if(!string.IsNullOrEmpty(row.Key?.Id))claimedIds.Add(row.Key.Id);
+            CollectClaimedPayloadIds(row.Payload,claimedIds);
+        }
+
+        var cleaned=new List<R4CargoPose>(state.Cargo.Length);
+        foreach(var row in state.Cargo){
+            if(row==null)continue;
+            if(!IsDummyPotCargoKey(row.Key)){
+                cleaned.Add(row);
+                continue;
+            }
+            RetireLiveDummyPotGhost(row.Key.Id);
+            ReleaseCargoClaim(row.Key);
+            var attached=row.Payload?.Parts?.FirstOrDefault(p=>p.Kind=="cooking" && p.Attached!=null)?.Attached;
+            if(attached?.Key!=null && attached.Item!=null &&
+               (string.IsNullOrEmpty(attached.Key.Id) || claimedIds.Add(attached.Key.Id))){
+                attached.Item.Active=true;
+                row.Key=attached.Key;
+                row.Payload=attached.Item;
+                cleaned.Add(row);
+            }
+        }
+        state.Cargo=cleaned.ToArray();
+    }
+
     static void LoadCargo(SavedShip state)
     {
         legacyRecovery=null;
+        NormalizeLegacyDummyPotCargo(state);
+        UpgradeLegacyCatalogPlaceables(state);
         RetireUntouchedFactoryKettleCargo(state);
         DeduplicateStackedPlaceableCargo(state);
         missingCargo.AddRange((state.Cargo??Array.Empty<R4CargoPose>()).Where(x=>x!=null&&x.Valid));
@@ -822,7 +1044,7 @@ public sealed partial class Mod
                         }finally{hydratingCargo=false;}
                     }
                 }
-                if(match==null || CargoInPlayerUse(match))continue;
+                if(match==null || CargoInPlayerUse(match) || R4CargoIdentity.IsUnderExternalMasterInterior(match.transform))continue;
                 pose.NativeRegion=null;
                 if(migratedSc || !deckItems.ContainsKey(match.GetInstanceID())){
                     // Old decorations could have no ID at all. Resolve them using
@@ -1030,7 +1252,7 @@ public sealed partial class Mod
         foreach(var c in Physics.OverlapBox(t.TransformPoint(box.center),box.extents,t.rotation,~0,QueryTriggerInteraction.Collide)){
             if(c==null || ship.Owns(c) || IsPlayer(c) || IsPlacementCollider(c) || c.transform.IsChildOf(t))continue;
             var root=R4CargoIdentity.Root(c.gameObject);
-            if(root==null)continue;
+            if(root==null || R4CargoIdentity.IsUnderExternalMasterInterior(root.transform))continue;
             int id=root.GetInstanceID();
             if(!deckItems.ContainsKey(id) && !settlingCargo.ContainsKey(id))roots[id]=root;
         }
@@ -1198,9 +1420,14 @@ public sealed partial class Mod
     static partial void CarryWarmingDummyPots();
     static partial void CleanupWarmingDummyPots();
     static partial void ReleaseWarmingByRoot(GameObject root);
+    static partial void DropDummySlotTracking(GameObject root);
     static partial void CheckWarmingTracked(GameObject root,ref bool tracked);
     static partial void TryHandOffDeckSlotPlacement(GameObject root,ref bool handedOff);
     static partial void AppendWarmingDummyManifest(List<R4CargoPose> result,bool frozen);
     static partial void CollectWarmingSaveRoots(HashSet<int> visited,List<GameObject> output);
     static partial void CheckHeldWarmingForTravel(ref bool anyHeld);
+    static partial void UpgradeLegacyCatalogLedger(HashSet<string>? upgradedIds);
+    static partial void EvictStrayScGhost(string id,ref bool evicted);
+    static partial void SuspendReplacedObjectGuid(ObjectGuid comp,string id);
+    static partial void FinalizeReplacedFurniture(GameObject old);
 }

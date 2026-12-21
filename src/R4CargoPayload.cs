@@ -41,6 +41,21 @@ internal sealed partial class R4CargoPayload
         public R4CargoPayload Item {get;set;}=new();
     }
 
+    internal static bool IsLiveSlotOccupant(GearItem? gear)
+    {
+        if(gear==null || gear.gameObject==null || gear.m_InPlayerInventory || gear.IsInsideContainer() ||
+           gear.m_IsInSatchel || gear.IsMarkedForNextUpdateDestroy())
+            return false;
+        if(gear.m_CookingPotItem is {} dummy && dummy.IsDummyPot()){
+            if(!dummy.gameObject.activeInHierarchy)return false;
+            var food=dummy.m_GearItemBeingCooked;
+            if(food==null)return !string.IsNullOrEmpty(dummy.m_GearItemGUIDFromDeserialize);
+            return food.gameObject!=null && !food.m_InPlayerInventory && !food.IsInsideContainer() &&
+                !food.m_IsInSatchel && !food.IsMarkedForNextUpdateDestroy();
+        }
+        return gear.gameObject.activeInHierarchy;
+    }
+
     internal static R4CargoPayload Capture(GameObject root,R4CargoKey key)
         => Capture(root,key,new HashSet<int>());
 
@@ -79,7 +94,7 @@ internal sealed partial class R4CargoPayload
             copy.Collect<Container>(root,"container",c=>c.Serialize(),(part,c)=>CaptureContents(part,c,ancestors));
             copy.Collect<GearPlacePoint>(root,"slot",_=>"slot",(part,point)=>{
                 var gear=point.GetPlacedGear();
-                if(gear==null)return;
+                if(!IsLiveSlotOccupant(gear))return;
                 if(gear.m_CookingPotItem is {} dummy && (dummy.IsDummyPot() || gear.m_DisableSerialization)){
                     var food=dummy.m_GearItemBeingCooked;
                     if(food==null){
@@ -187,7 +202,7 @@ internal sealed partial class R4CargoPayload
                 if(bin!=null && OwnedComponent(root,bin) &&
                    (bin.m_Items is {Count:>0} || bin.m_DecorationItems is {Count:>0} || bin.m_GearToInstantiate is {Count:>0}))return true;
             foreach(var pt in root.GetComponentsInChildren<GearPlacePoint>(true))
-                if(pt!=null && OwnedComponent(root,pt) && pt.GetPlacedGear()!=null)return true;
+                if(pt!=null && OwnedComponent(root,pt) && IsLiveSlotOccupant(pt.GetPlacedGear()))return true;
             foreach(var cs in root.GetComponentsInChildren<CuringStorage>(true))
                 if(cs!=null && OwnedComponent(root,cs) && cs.enabled &&
                    (cs.m_State?.m_CuringItems is {Count:>0} || (cs.m_State!=null && cs.m_State.m_SaltStorage.m_Units>0) ||
@@ -294,6 +309,18 @@ internal sealed partial class R4CargoPayload
             rot=new Quaternion(pose.Rotation[0],pose.Rotation[1],pose.Rotation[2],pose.Rotation[3]);
         }
         var existing=R4CargoIdentity.TryFindSaved(key);
+        if(existing==null && R14Furnishing.UsesCatalogPlaceable(key.InteriorId) && !string.IsNullOrEmpty(key.Id)){
+            var legacyExisting=PdidTable.GetGameObject(key.Id);
+            if(legacyExisting!=null && legacyExisting.activeInHierarchy &&
+               legacyExisting==R4CargoIdentity.Root(legacyExisting) &&
+               legacyExisting.GetComponent<Placeable>()==null &&
+               (legacyExisting.transform.position-originalPosition).sqrMagnitude<=.25f){
+                var decor=legacyExisting.GetComponent<DecorationItem>();
+                bool stored=decor!=null && (GameManager.GetInventoryComponent()?.DecorationInInventory(decor)==true ||
+                    legacyExisting.GetComponentInParent<Container>()?.m_DecorationItems?.Contains(decor)==true);
+                if(!stored)existing=legacyExisting;
+            }
+        }
         if(existing!=null){
             if((existing.transform.position-originalPosition).sqrMagnitude>.25f)
                 throw new InvalidDataException("同一物资仍在另一位置 "+key.Name);
@@ -302,10 +329,13 @@ internal sealed partial class R4CargoPayload
             ApplyToExisting(existing,key,pos,rot,socket);
             return existing;
         }
-        if(key.Kind=="placeable" && R4CargoIdentity.RegisteredFurniture(key.Id)!=null)
+        if(key.Kind=="placeable" && R4CargoIdentity.HasCompetingPlaceableRecord(key.Id))
             throw new InvalidDataException("家具身份已被背包、容器或场景占用 "+key.Name);
-        if(PdidTable.GetGameObject(key.Id)!=null)
-            throw new InvalidDataException("需先释放原有物资身份 "+key.Name);
+        if(PdidTable.GetGameObject(key.Id)!=null){
+            if(key.InteriorId>0)Mod.EvictStrayScGhostForRestore(key);
+            if(PdidTable.GetGameObject(key.Id)!=null)
+                throw new InvalidDataException("需先释放原有物资身份 "+key.Name);
+        }
 
         GameObject? created=null;
         try {
@@ -424,10 +454,12 @@ internal sealed partial class R4CargoPayload
         var registry=PlaceableManager.s_Placeables;
         if(registry!=null && registry.ContainsKey(targetId)){
             var info=registry[targetId];
+            if(info!=null && (info.m_State==PlacementState.OnPlayer || (info.m_Handle!=null && info.m_Handle!=p)))
+                throw new InvalidDataException("家具身份已被背包、容器或场景占用 "+targetId);
             if(info==null || info.m_Handle!=p || (info.m_State!=PlacementState.Active && info.m_State!=PlacementState.Inactive))
                 registry.Remove(targetId);
         }
-        if(PlaceableManager.GetPlacementState(p)==PlacementState.Unregistered){
+        if(R4CargoIdentity.ReadPlacementState(p,out bool mine)==PlacementState.Unregistered || !mine){
             PlaceableManager.Add(p);
             if(!active)PlaceableManager.SetActive(p,false);
         }else{
@@ -438,6 +470,8 @@ internal sealed partial class R4CargoPayload
     static void ApplyFurniture(GameObject go,R4CargoKey key,PlaceableSaveData data)
     {
         var p=go.GetComponent<Placeable>()??throw new InvalidDataException("家具预制件缺少 Placeable "+key.Name);
+        if(R4CargoIdentity.HasCompetingPlaceableRecord(key.Id,p))
+            throw new InvalidDataException("家具身份已被背包、容器或场景占用 "+key.Name);
         PurgePlaceableRegistration(p,key.Id);
         p.m_Invalidated=false;R4GearCompat.DeserializePlaceable(p,key.Id,data);
         CompletePlaceableRegistration(p,key.Id,data.m_ActiveSelf);
@@ -601,7 +635,24 @@ internal sealed partial class R4CargoPayload
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void RestoreFirePart(Part part,GameObject go)
-        =>go.GetComponent<Fire>().Deserialize(part.Data);
+    {
+        if(!string.IsNullOrEmpty(part.Id)){
+            int layoutId=0;
+            for(var t=go.transform;t!=null;t=t.parent){
+                int id=R14Furnishing.LayoutId(t.gameObject);
+                if(id>0){layoutId=id;break;}
+            }
+            if(layoutId>0 && PdidTable.GetGameObject(part.Id) is {} existing && existing!=go){
+                Mod.EvictStrayScGhostForRestore(new R4CargoKey{Id=part.Id,InteriorId=layoutId,Name=go.name});
+            }
+            var owner=PdidTable.GetGameObject(part.Id);
+            if(owner==null || owner==go){
+                if(ObjectGuid.MaybeGetGuidFromGameObject(go)!=part.Id)
+                    ObjectGuid.MaybeAttachObjectGuidAddOrReplace(go,part.Id);
+            }
+        }
+        go.GetComponent<Fire>().Deserialize(part.Data);
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void RestoreWaterPart(Part part,GameObject go)
@@ -625,6 +676,34 @@ internal sealed partial class R4CargoPayload
     static void RestoreBrokenPart(Part part,GameObject go)
         =>go.GetComponent<BrokenDecorationInteraction>().UpdateState(Enum.Parse<BrokenDecorationState>(part.Data));
 
+    internal static void StabilizePlacedSlotGear(GearPlacePoint? point,GearItem? gear)
+    {
+        if(gear==null || gear.gameObject==null)return;
+        var parent=gear.transform.parent;
+        if(parent!=null && (point==null || !gear.transform.IsChildOf(point.transform))){
+            var parentPot=parent.GetComponentInParent<CookingPotItem>();
+            if(parentPot!=null){
+                gear.transform.SetParent(null,true);
+                if(parentPot.m_GearItemBeingCooked==gear)
+                    parentPot.m_GearItemBeingCooked=null;
+                if(parentPot.IsDummyPot() && (point==null || point.GetPlacedGear()?.m_CookingPotItem!=parentPot)){
+                    Mod.DropDummyDeckTracking(parentPot.gameObject);
+                    parentPot.gameObject.SetActive(false);
+                    if(parentPot.GetComponent<GearItem>() is {} pgi && pgi!=null)GearManager.DestroyGearObject(pgi);
+                    else UObject.Destroy(parentPot.gameObject);
+                }
+            }else if(Mod.IsForeignDeckParent(parent,point?.transform)){
+                gear.transform.SetParent(null,true);
+            }
+        }
+        if(gear.GetComponent<Rigidbody>() is {} rb && rb!=null && !rb.isKinematic)
+            rb.isKinematic=true;
+        if(gear.m_CookingPotItem is {} pot && pot!=null &&
+           pot.m_GearItemBeingCooked is {} food && food!=null &&
+           food.GetComponent<Rigidbody>() is {} foodRb && foodRb!=null && !foodRb.isKinematic)
+            foodRb.isKinematic=true;
+    }
+
     static void RestoreSlot(GearPlacePoint point,PackedDecoration? row,string slotData="")
     {
         var current=point.GetPlacedGear();
@@ -636,6 +715,7 @@ internal sealed partial class R4CargoPayload
                     row.Item.ApplyToExisting(currentFood.gameObject,row.Key,point.transform.position,point.transform.rotation,point);
                     if(currentFood.gameObject.activeSelf)currentFood.gameObject.SetActive(false);
                     ApplyDummyPotProgress(oldDummy,slotData);
+                    StabilizePlacedSlotGear(point,current);
                     return;
                 }
                 if(currentFood.transform.IsChildOf(current.transform)){
@@ -654,6 +734,7 @@ internal sealed partial class R4CargoPayload
             // Vanilla PlaceGear returns immediately for an occupied socket, including this pot.
             current.SetPlacePoint(point);
             point.UpdateAttachedFire(null,current);
+            StabilizePlacedSlotGear(point,current);
             return;
         }
         if(current!=null){
@@ -664,6 +745,7 @@ internal sealed partial class R4CargoPayload
         var go=row.Item.Restore(row.Key,point.transform.position,point.transform.rotation,point);
         if(!go.activeSelf)go.SetActive(true);
         var gearItem=go.GetComponent<GearItem>();
+        StabilizePlacedSlotGear(point,gearItem);
         try {
             if(slotData.StartsWith("dummy:",StringComparison.Ordinal) && point.m_FireToAttach!=null && point.m_FireToAttach.IsBurning()){
                 gearItem.transform.SetPositionAndRotation(point.transform.position,point.transform.rotation);
@@ -672,12 +754,14 @@ internal sealed partial class R4CargoPayload
                 var spawnedDummy=placed!=null?placed.m_CookingPotItem:null;
                 if(spawnedDummy!=null && spawnedDummy.IsDummyPot())
                     ApplyDummyPotProgress(spawnedDummy,slotData);
+                StabilizePlacedSlotGear(point,placed??gearItem);
             }else if(slotData.StartsWith("dummy:",StringComparison.Ordinal)){
                 GearItem? cookedResult=null;
                 TryResolveBurntOutDummyPot(point,gearItem,slotData,ref cookedResult);
                 var targetGear=cookedResult!=null?cookedResult:gearItem;
                 try{
                     point.PlaceGear(targetGear,true);
+                    StabilizePlacedSlotGear(point,point.GetPlacedGear()??targetGear);
                     if(cookedResult!=null && cookedResult!=gearItem)GearManager.DestroyGearObject(gearItem);
                 }catch{
                     if(cookedResult!=null && cookedResult!=gearItem)DiscardCreated(cookedResult.gameObject);
@@ -685,6 +769,7 @@ internal sealed partial class R4CargoPayload
                 }
             }else{
                 point.PlaceGear(gearItem,true);
+                StabilizePlacedSlotGear(point,point.GetPlacedGear()??gearItem);
             }
         }
         catch {if(go!=previous)DiscardCreated(go);throw;}

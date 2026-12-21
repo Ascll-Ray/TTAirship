@@ -47,7 +47,7 @@ internal sealed partial class BoilerStation : IDisposable
     string repairText="";
     int openingRepairFrame=-1;
     static BoilerStation? active;
-    static bool pickerPatchWarned;
+    static bool pickerPatchWarned,firePanelPatchWarned;
     MenuRequest requestedMenu;
     PickerMode pickerMode;
     int requestFrame;
@@ -307,20 +307,39 @@ internal sealed partial class BoilerStation : IDisposable
             Notice(L10n.Pick("炉膛暂未就绪，请稍后再试。","The firebox is not ready yet. Try again in a moment."));return;
         }
         if(fire==null || !fire.m_StartHasBeenCalled || pendingFire!=null)return;
-        if(fire.CanFeedFire()) {
-            var panel=GetOrLoadPanel<Panel_FeedFire>();
-            if(panel==null){requestedMenu=MenuRequest.None;Notice(L10n.Pick("无法打开炉膛面板。","The firebox panel could not be opened."));return;}
-            requestedMenu=MenuRequest.None;fireMenuFrame=Time.frameCount;fireMenu=true;
-            panel.SetFireplaceInteraction(stove);
-            panel.ShowFeedFire(0,new Action(()=>fireMenu=false));
-        } else {
-            var panel=GetOrLoadPanel<Panel_FireStart>();
-            if(panel==null){requestedMenu=MenuRequest.None;Notice(L10n.Pick("无法打开炉膛面板。","The firebox panel could not be opened."));return;}
-            if(FuelBanked && !PrepareBankedChoice())return;
-            requestedMenu=MenuRequest.None;fireMenuFrame=Time.frameCount;fireMenu=true;
-            panel.SetFireplaceInteraction(stove,false);
-            if(FuelBanked)panel.m_SelectedFuelIndex=0;
-            panel.ShowStartFire(0,new Action(()=>fireMenu=false));
+        Panel_FeedFire? feedPanel=null;
+        Panel_FireStart? startPanel=null;
+        try {
+            if(fire.CanFeedFire()) {
+                feedPanel=GetOrLoadPanel<Panel_FeedFire>();
+                if(feedPanel==null){requestedMenu=MenuRequest.None;Notice(L10n.Pick("无法打开炉膛面板。","The firebox panel could not be opened."));return;}
+                requestedMenu=MenuRequest.None;fireMenuFrame=Time.frameCount;fireMenu=true;
+                feedPanel.SetFireplaceInteraction(stove);
+                feedPanel.ShowFeedFire(0,new Action(()=>fireMenu=false));
+            } else {
+                startPanel=GetOrLoadPanel<Panel_FireStart>();
+                if(startPanel==null){requestedMenu=MenuRequest.None;Notice(L10n.Pick("无法打开炉膛面板。","The firebox panel could not be opened."));return;}
+                if(FuelBanked && !PrepareBankedChoice())return;
+                requestedMenu=MenuRequest.None;fireMenuFrame=Time.frameCount;fireMenu=true;
+                startPanel.SetFireplaceInteraction(stove,false);
+                if(FuelBanked)startPanel.m_SelectedFuelIndex=0;
+                startPanel.ShowStartFire(0,new Action(()=>fireMenu=false));
+            }
+        } catch(Exception ex) {
+            bool opened=(feedPanel!=null && (feedPanel.IsEnabled()||feedPanel.m_EnablePending)) ||
+                        (startPanel!=null && (startPanel.IsEnabled()||startPanel.m_EnablePending));
+            if(!firePanelPatchWarned){
+                firePanelPatchWarned=true;
+                MelonLogger.Warning($"TTAirship: isolated exception opening boiler firebox panel: {ex}");
+            }
+            if(opened){
+                fireMenu=true;
+            }else{
+                requestedMenu=MenuRequest.None;fireMenu=false;
+                try{if(feedPanel!=null && feedPanel.m_FireplaceInteraction==stove)feedPanel.m_FireplaceInteraction=null;}catch{}
+                try{if(startPanel!=null && startPanel.m_FireplaceInteraction==stove)startPanel.m_FireplaceInteraction=null;}catch{}
+                Notice(L10n.Pick("打开炉膛面板时受到其他模组干扰，已安全取消。","Opening the firebox panel was interrupted by another mod and cancelled safely."));
+            }
         }
     }
 
@@ -903,28 +922,44 @@ internal sealed partial class BoilerStation : IDisposable
         requestedMenu=MenuRequest.None;
         queuedLitres=0;
         if(repairPanel!=null && repairRequest!=null){
-            if(repairPanel.GetCurrentConfirmationRequest()?.Pointer==repairRequest.Pointer)repairPanel.OnCancel();
-            else repairPanel.m_ConfirmationRequests?.Remove(repairRequest);
+            try{
+                if(repairPanel.GetCurrentConfirmationRequest()?.Pointer==repairRequest.Pointer)repairPanel.OnCancel();
+                else repairPanel.m_ConfirmationRequests?.Remove(repairRequest);
+            }catch(Exception ex){MelonLogger.Warning($"TTAirship: isolated exception closing repair confirmation: {ex.Message}");}
+            finally{repairRequest=null;repairPanel=null;}
+        }else{
+            repairRequest=null;repairPanel=null;
         }
-        repairRequest=null;repairPanel=null;
         if(picker!=null) {
-            var panel=picker;ReleasePicker();if(panel.IsEnabled())panel.Enable(false);
+            var panel=picker;
+            try{if(panel.IsEnabled())panel.Enable(false);}
+            catch(Exception ex){MelonLogger.Warning($"TTAirship: isolated exception closing water picker: {ex.Message}");}
+            finally{if(picker==panel)ReleasePicker();}
         }
         if(snowActive) {
-            if(!disposed)try{CreditSnow(false);}catch{}
-            snowActive=false;
-            if(snowPanel!=null && !GameManager.IsMainMenuActive())try{snowPanel.Cancel();}catch{}
-            snowPanel=null;snowCallback=null;pouring(false);
+            try{
+                if(!disposed)try{CreditSnow(false);}catch{}
+                if(snowPanel!=null && !GameManager.IsMainMenuActive())try{snowPanel.Cancel();}catch{}
+            }finally{
+                snowActive=false;snowPanel=null;snowCallback=null;
+                try{pouring(false);}catch{}
+            }
         }
-        if(!GameManager.IsMainMenuActive() && fire!=null && fire.m_FireStartingState==FireStartingState.Igniting && Fire.IsStartingFireUIInProgress()){
-            var bar=InterfaceManager.GetPanel<Panel_GenericProgressBar>();
-            if(bar!=null)bar.Cancel();
-        }
+        try{
+            if(!GameManager.IsMainMenuActive() && fire!=null && fire.m_FireStartingState==FireStartingState.Igniting && Fire.IsStartingFireUIInProgress()){
+                var bar=InterfaceManager.GetPanel<Panel_GenericProgressBar>();
+                if(bar!=null)bar.Cancel();
+            }
+        }catch(Exception ex){MelonLogger.Warning($"TTAirship: isolated exception cancelling fire progress bar: {ex.Message}");}
         if(fireMenu && stove!=null && !GameManager.IsMainMenuActive()) {
-            var start=InterfaceManager.GetPanel<Panel_FireStart>();
-            if(start!=null && start.m_FireplaceInteraction==stove && (start.IsEnabled()||start.IsEnablePending()))start.OnCancel();
-            var feed=InterfaceManager.GetPanel<Panel_FeedFire>();
-            if(feed!=null && feed.m_FireplaceInteraction==stove && (feed.IsEnabled()||feed.m_EnablePending))feed.OnCancel();
+            try{
+                var start=InterfaceManager.GetPanel<Panel_FireStart>();
+                if(start!=null && start.m_FireplaceInteraction==stove && (start.IsEnabled()||start.IsEnablePending()))start.OnCancel();
+            }catch(Exception ex){MelonLogger.Warning($"TTAirship: isolated exception closing start-fire panel: {ex.Message}");}
+            try{
+                var feed=InterfaceManager.GetPanel<Panel_FeedFire>();
+                if(feed!=null && feed.m_FireplaceInteraction==stove && (feed.IsEnabled()||feed.m_EnablePending))feed.OnCancel();
+            }catch(Exception ex){MelonLogger.Warning($"TTAirship: isolated exception closing feed-fire panel: {ex.Message}");}
         }
         fireMenu=false;
     }

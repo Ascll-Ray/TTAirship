@@ -81,6 +81,49 @@ internal static class R4CargoIdentity
 
     enum Purpose { Match,Register,Remove }
 
+    static bool siInteriorLookupDone;
+    static System.Reflection.MethodInfo? siUnderMasterInterior;
+
+    internal static bool IsUnderExternalMasterInterior(Transform? t)
+    {
+        if(t==null)return false;
+        if(!siInteriorLookupDone){
+            siInteriorLookupDone=true;
+            try{
+                siUnderMasterInterior=Type.GetType("SeamlessInteriors.SeamlessInteriorsMod, SeamlessInteriors")
+                    ?.GetMethod("IsUnderAnyMasterInteriorPublic",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static,
+                        null,new[]{typeof(Transform)},null);
+            }catch{siUnderMasterInterior=null;}
+        }
+        if(siUnderMasterInterior==null)return false;
+        try{return siUnderMasterInterior.Invoke(null,new object[]{t}) is true;}
+        catch{return false;}
+    }
+
+    internal static bool HasCompetingPlaceableRecord(string id,Placeable? ignore=null)
+    {
+        if(string.IsNullOrEmpty(id))return false;
+        var registry=PlaceableManager.s_Placeables;
+        if(registry==null || !registry.ContainsKey(id))return false;
+        var info=registry[id];
+        if(info==null)return false;
+        if(ignore!=null && info.m_Handle==ignore && info.m_State is PlacementState.Active or PlacementState.Inactive)
+            return false;
+        return info.m_State==PlacementState.OnPlayer || (info.m_Handle!=null && info.m_Handle!=ignore);
+    }
+
+    internal static PlacementState ReadPlacementState(Placeable? placeable,out bool registeredToThisHandle)
+    {
+        registeredToThisHandle=false;
+        if(placeable==null || string.IsNullOrEmpty(placeable.m_Guid))return PlacementState.Unregistered;
+        var registry=PlaceableManager.s_Placeables;
+        if(registry==null || !registry.ContainsKey(placeable.m_Guid))return PlacementState.Unregistered;
+        var info=registry[placeable.m_Guid];
+        if(info==null)return PlacementState.Unregistered;
+        registeredToThisHandle=info.m_Handle==placeable;
+        return info.m_State;
+    }
+
     static bool ReadKey(GameObject root,Purpose purpose,out R4CargoKey key)
     {
         key=null!;
@@ -97,14 +140,62 @@ internal static class R4CargoIdentity
         }
         else if(root.GetComponent<Placeable>() is {} placeable)
         {
-            if(world && (placeable.m_Invalidated || PlaceableManager.GetPlacementState(placeable)!=PlacementState.Active))
-                return false;
+            if(world){
+                var decor=root.GetComponent<DecorationItem>();
+                if(decor!=null && (GameManager.GetInventoryComponent()?.DecorationInInventory(decor)==true ||
+                    root.GetComponentInParent<Container>()?.m_DecorationItems?.Contains(decor)==true))return false;
+                var state=ReadPlacementState(placeable,out bool registeredToThisHandle);
+                if(state is PlacementState.OnPlayer or PlacementState.Inactive)return false;
+                bool activeRegistered=!placeable.m_Invalidated && state==PlacementState.Active &&
+                    registeredToThisHandle && !string.IsNullOrEmpty(placeable.m_Guid);
+                if(!activeRegistered){
+                    if(purpose==Purpose.Register && IsUnderExternalMasterInterior(root.transform))return false;
+                    int layoutId=R14Furnishing.LayoutId(root);
+                    if(decor==null && layoutId==0)return false;
+                    string addr=placeable.m_Addressable?.AssetGUID??"";
+                    if(addr.Length==0 && decor!=null)addr=decor.GetDecorationPrefab()?.AssetGUID??"";
+                    if(addr.Length==0 && layoutId==0)return false;
+                    if(purpose==Purpose.Register){
+                        string prevGuid=placeable.m_Guid??"";
+                        bool prevInvalidated=placeable.m_Invalidated;
+                        var prevAddr=placeable.m_Addressable;
+                        string targetId=prevGuid;
+                        bool collision=targetId.Length==0;
+                        if(!collision && PlaceableManager.s_Placeables is {} reg && reg.ContainsKey(targetId)){
+                            var existingInfo=reg[targetId];
+                            bool alreadyMine=existingInfo!=null && existingInfo.m_Handle==placeable &&
+                                existingInfo.m_State is PlacementState.Active or PlacementState.Inactive;
+                            if(!alreadyMine)collision=true;
+                        }
+                        if(!collision && PdidTable.GetGameObject(targetId) is {} existingGo && existingGo!=root)
+                            collision=true;
+                        if(collision)targetId=Guid.NewGuid().ToString("D");
+                        if(string.IsNullOrEmpty(placeable.m_Addressable?.AssetGUID) && addr.Length>0)
+                            placeable.m_Addressable=new(addr);
+                        placeable.m_Invalidated=false;
+                        placeable.m_Guid=targetId;
+                        bool added=false;
+                        try{
+                            PlaceableManager.Add(placeable);
+                            added=ReadPlacementState(placeable,out bool nowMine)==PlacementState.Active && nowMine;
+                        }catch{added=false;}
+                        if(!added){
+                            placeable.m_Guid=prevGuid;
+                            placeable.m_Invalidated=prevInvalidated;
+                            placeable.m_Addressable=prevAddr;
+                            return false;
+                        }
+                        if(ObjectGuid.MaybeGetGuidFromGameObject(root)!=targetId)
+                            ObjectGuid.MaybeAttachObjectGuidAddOrReplace(root,targetId);
+                    }
+                }
+            }
             kind=Furniture;id=placeable.m_Guid??"";
-            if(world && id.Length==0)return false;
+            if(world && purpose==Purpose.Register && id.Length==0)return false;
         }
         else if(gear!=null)
         {
-            if(world && gear.m_DisableSerialization)return false;
+            if(world && (gear.m_DisableSerialization || gear.m_CookingPotItem?.IsDummyPot()==true))return false;
             kind=Gear;
             id=ObjectGuid.MaybeGetGuidFromGameObject(root)??"";
             if(purpose==Purpose.Register && id.Length==0)

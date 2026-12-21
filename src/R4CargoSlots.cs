@@ -82,6 +82,8 @@ public sealed partial class Mod
             }
             var t=gear.transform;
             if(state.Gear!=gear || !state.LastPosition.Equals(t.position) || !state.LastRotation.Equals(t.rotation)){
+                if(state.Gear!=gear)
+                    R4CargoPayload.StabilizePlacedSlotGear(slot,gear);
                 var inverse=Quaternion.Inverse(item.LastOrientation);
                 var offset=inverse*(t.position-item.LastPosition);
                 var destination=owner.position+owner.rotation*offset;
@@ -108,7 +110,7 @@ public sealed partial class Mod
         foreach(var slot in root.GetComponentsInChildren<GearPlacePoint>(true)){
             if(slot==null || !R4CargoPayload.OwnedComponent(root,slot))continue;
             var gear=slot.GetPlacedGear();
-            if(gear==null || !seen.Add(gear.gameObject.GetInstanceID()))continue;
+            if(!R4CargoPayload.IsLiveSlotOccupant(gear) || !seen.Add(gear!.gameObject.GetInstanceID()))continue;
             yield return gear;
             if(gear.m_CookingPotItem is {} gearPot && gearPot!=null &&
                gearPot.m_GearItemBeingCooked is {} gearFood && gearFood!=null &&
@@ -136,9 +138,9 @@ public sealed partial class Mod
                     var slot=slots[i].Point;
                     if(slot==null)continue;
                     var occ=slot.GetPlacedGear();
-                    if(occ==null)continue;
+                    if(!R4CargoPayload.IsLiveSlotOccupant(occ))continue;
                     anyOccupied=true;
-                    if(occ.gameObject==target ||
+                    if(occ!.gameObject==target ||
                        (occ.m_CookingPotItem is {} occPot && occPot!=null &&
                         occPot.m_GearItemBeingCooked is {} occFood && occFood!=null &&
                         occFood.gameObject==target)){
@@ -168,9 +170,9 @@ public sealed partial class Mod
                     var slot=cache.Sockets[i].Point;
                     if(slot==null)continue;
                     var occ=slot.GetPlacedGear();
-                    if(occ==null)continue;
+                    if(!R4CargoPayload.IsLiveSlotOccupant(occ))continue;
                     anyOccupied=true;
-                    if(occ.gameObject==target ||
+                    if(occ!.gameObject==target ||
                        (occ.m_CookingPotItem is {} occPot && occPot!=null &&
                         occPot.m_GearItemBeingCooked is {} occFood && occFood!=null &&
                         occFood.gameObject==target))return true;
@@ -218,6 +220,8 @@ public sealed partial class Mod
         }
     }
 
+    static partial void DropDummySlotTracking(GameObject root) => DropStandaloneDeckTracking(root);
+
     static void DropStandaloneDeckTracking(GameObject root)
     {
         if(root.GetComponent<Rigidbody>() is {} rb && rb!=null && !rb.isKinematic)rb.isKinematic=true;
@@ -247,6 +251,7 @@ public sealed partial class Mod
            (pot.GetGearPlacePoint()!=null || slot.m_FireToAttach!=null)){
             pot.m_CanOnlyWarmUpFood=false;
         }
+        R4CargoPayload.StabilizePlacedSlotGear(slot,slot.GetPlacedGear()??gear);
     }
 
     static partial void PruneNestedDeckItems()
@@ -261,8 +266,8 @@ public sealed partial class Mod
                 var slot=cache.Sockets[i].Point;
                 if(slot==null)continue;
                 var occ=slot.GetPlacedGear();
-                if(occ==null)continue;
-                if(occ.gameObject!=owner.Root &&
+                if(!R4CargoPayload.IsLiveSlotOccupant(occ))continue;
+                if(occ!.gameObject!=owner.Root &&
                    deckItems.TryGetValue(occ.gameObject.GetInstanceID(),out var nestedItem) && !nestedItem.Held){
                     (toPrune??=new()).Add((occ.gameObject,owner));
                 }
