@@ -14,7 +14,10 @@ namespace TTAirship;
 internal sealed partial class BoilerStation : IDisposable
 {
     const string StoveKey="Assets/Prefabs/Interactive/INTERACTIVE_PotBellyStove.prefab";
+    const string FallbackStoveKey="Assets/Prefabs/Interactive/INTERACTIVE_StoveMetalA.prefab";
     const string WaterKey="GEAR_WaterSupplyPotable";
+    const int MaxAutoStoveAttempts=4;
+    const int MaxAutoWaterAttempts=4;
     static string AddSnow=>L10n.Pick("加入融化的雪","Add meltwater");
     static string FillWithSnow=>L10n.Pick("取雪加满","Fill tank from snow");
     static string PourCarried=>L10n.Pick("倒入随身水","Pour carried water");
@@ -28,12 +31,14 @@ internal sealed partial class BoilerStation : IDisposable
     readonly Func<bool> grounded;
     readonly Action<bool> pouring;
     readonly Action pourOnce;
-    readonly AsyncOperationHandle<GameObject> stoveAsset;
-    readonly AsyncOperationHandle<GameObject> waterAsset;
+    AsyncOperationHandle<GameObject>? stoveAsset;
+    AsyncOperationHandle<GameObject>? waterAsset;
     GameObject? holder;
     WoodStove? stove;
     Fire? fire;
-    bool attempted,disposed;
+    int stoveAttempts,waterAttempts;
+    float nextStoveRetryAt,nextWaterRetryAt;
+    bool stoveExhausted,disposed;
     string? pendingFire;
     R4PendingFuel? pendingFuel;
     FireSaveDataProxy? dampedFire;
@@ -74,7 +79,9 @@ internal sealed partial class BoilerStation : IDisposable
     {
         this.parent=parent;flamePosition=localFirePosition;this.plant=plant;
         this.grounded=grounded;this.pouring=pouring;this.pourOnce=pourOnce??(()=>{});
+        stoveAttempts=1;
         stoveAsset=Addressables.LoadAssetAsync<GameObject>(StoveKey);
+        waterAttempts=1;
         waterAsset=Addressables.LoadAssetAsync<GameObject>(WaterKey);
         active=this;
     }
@@ -216,28 +223,49 @@ internal sealed partial class BoilerStation : IDisposable
 
     void InstallStove()
     {
-        if(attempted || disposed)return;
-        bool valid=stoveAsset.IsValid();
-        if(valid && !stoveAsset.IsDone)return;
-        attempted=true;
-        if(!valid || stoveAsset.Status!=AsyncOperationStatus.Succeeded || stoveAsset.Result==null) {
-            MelonLogger.Error("TTAirship: original potbelly stove prefab unavailable.");return;
+        if(disposed || (stove!=null && fire!=null) || stoveExhausted)return;
+        if(stoveAsset is not {} sa || !sa.IsValid()){
+            if(Time.unscaledTime<nextStoveRetryAt)return;
+            if(stoveAttempts>=MaxAutoStoveAttempts){stoveExhausted=true;return;}
+            string key=stoveAttempts<2 ? StoveKey : FallbackStoveKey;
+            stoveAttempts++;
+            try{stoveAsset=Addressables.LoadAssetAsync<GameObject>(key);}
+            catch(Exception ex){
+                stoveAsset=null;
+                nextStoveRetryAt=Time.unscaledTime+(stoveAttempts<=1?.5f:2f);
+                MelonLogger.Warning($"TTAirship: stove preload attempt {stoveAttempts} ({key}) failed: {ex.Message}");
+                if(stoveAttempts>=MaxAutoStoveAttempts)stoveExhausted=true;
+            }
+            return;
         }
-        try{InstallStoveDonor();}
+        if(!sa.IsDone)return;
+        if(sa.Status!=AsyncOperationStatus.Succeeded || sa.Result==null) {
+            MelonLogger.Warning($"TTAirship: stove donor attempt {stoveAttempts} unavailable; will retry if allowed.");
+            try{Addressables.Release(sa);}catch{}
+            stoveAsset=null;
+            if(stoveAttempts>=MaxAutoStoveAttempts)stoveExhausted=true;
+            else nextStoveRetryAt=Time.unscaledTime+(stoveAttempts<=1?.5f:2f);
+            return;
+        }
+        try{InstallStoveDonor(sa.Result);}
         catch(Exception ex){
             RemoveStoveDonor();
-            MelonLogger.Warning($"TTAirship: could not set up the boiler firebox. {ex}");
+            try{Addressables.Release(sa);}catch{}
+            stoveAsset=null;
+            MelonLogger.Warning($"TTAirship: could not set up boiler firebox (attempt {stoveAttempts}): {ex}");
+            if(stoveAttempts>=MaxAutoStoveAttempts)stoveExhausted=true;
+            else nextStoveRetryAt=Time.unscaledTime+(stoveAttempts<=1?.5f:2f);
         }
     }
 
-    void InstallStoveDonor()
+    void InstallStoveDonor(GameObject stovePrefab)
     {
         // Configure the entire donor before Awake. Its native Fire, HeatSource,
         // lights, particles, audio and camera markers all refer to their own clone.
         holder=new GameObject("飞艇锅炉 · 原版炉膛");
         holder.SetActive(false);
         holder.transform.SetParent(parent,false);
-        var donor=UObject.Instantiate(stoveAsset.Result,holder.transform,false);
+        var donor=UObject.Instantiate(stovePrefab,holder.transform,false);
         stove=donor.GetComponent<WoodStove>();
         fire=donor.GetComponentInChildren<Fire>(true);
         if(stove==null||fire==null)throw new InvalidDataException("原版炉灶缺少 WoodStove 或 Fire。");
@@ -253,6 +281,8 @@ internal sealed partial class BoilerStation : IDisposable
         foreach(var rb in donor.GetComponentsInChildren<Rigidbody>(true)){rb.isKinematic=true;rb.detectCollisions=false;}
         foreach(string name in new[]{"PlacePoints","GearPlacePoint","GearExclusionCollider","PotBellyStove_LOD0"})
             donor.transform.Find(name)?.gameObject.SetActive(false);
+        foreach(var gp in donor.GetComponentsInChildren<GearPlacePoint>(true))
+            if(gp!=null)gp.gameObject.SetActive(false);
         stove.m_StoveOpenSound="";stove.m_StoveCloseSound="";
         fire.m_StartLit=false;fire.m_ChimneyExpected=false;fire.m_UseClosestChimney=false;
         fire.m_BreakdownEnabled=false;fire.m_SkipSerialization=true;
@@ -269,7 +299,16 @@ internal sealed partial class BoilerStation : IDisposable
         holder.SetActive(true);
     }
 
-    internal void InteractFire()=>Request(MenuRequest.Fire);
+    internal void InteractFire()
+    {
+        if((stove==null || fire==null) && stoveExhausted && !disposed){
+            stoveExhausted=false;
+            stoveAttempts=Math.Min(stoveAttempts,MaxAutoStoveAttempts-2);
+            nextStoveRetryAt=0f;
+            InstallStove();
+        }
+        Request(MenuRequest.Fire);
+    }
 
     internal void CollectSnow()=>Request(MenuRequest.Snow);
     internal void CancelFireRequest(){if(requestedMenu==MenuRequest.Fire)requestedMenu=MenuRequest.None;}
@@ -297,8 +336,11 @@ internal sealed partial class BoilerStation : IDisposable
 
     void OpenFire()
     {
-        if(attempted && (stove==null || fire==null)){
-            requestedMenu=MenuRequest.None;Notice(L10n.Pick("原版炉膛资源未能加载。","The game's firebox could not be loaded."));return;
+        if(stoveExhausted && (stove==null || fire==null)){
+            requestedMenu=MenuRequest.None;
+            Notice(L10n.Pick("锅炉炉膛暂未就绪，请稍后再试（若持续无法打开，可能受到其他炉火模组影响）。",
+                "The boiler firebox is not ready yet. Try again shortly (if this persists, another fire mod may be interfering)."));
+            return;
         }
         // Loading continues even if this particular click times out. A stalled
         // native panel or delayed fire must not open unexpectedly minutes later.
@@ -343,18 +385,35 @@ internal sealed partial class BoilerStation : IDisposable
         }
     }
 
+    WaterSupply? ResolveTransferWaterSupply(WaterSupply? preferred=null)
+    {
+        if(preferred!=null)return preferred;
+        if(waterAsset is {} wa && wa.IsValid()){
+            if(wa.IsDone){
+                if(wa.Status==AsyncOperationStatus.Succeeded && wa.Result!=null && wa.Result.GetComponent<WaterSupply>() is {} assetSupply){
+                    return assetSupply;
+                }else{
+                    MelonLogger.Warning($"TTAirship: water supply preload attempt {waterAttempts} failed; falling back or retrying.");
+                    try{Addressables.Release(wa);}catch{}
+                    waterAsset=null;
+                }
+            }
+        }
+        if((waterAsset is not {} current || !current.IsValid()) && waterAttempts<MaxAutoWaterAttempts && Time.unscaledTime>=nextWaterRetryAt){
+            waterAttempts++;
+            nextWaterRetryAt=Time.unscaledTime+1f;
+            try{waterAsset=Addressables.LoadAssetAsync<GameObject>(WaterKey);}
+            catch(Exception ex){
+                waterAsset=null;
+                MelonLogger.Warning($"TTAirship: water supply retry {waterAttempts} failed: {ex.Message}");
+            }
+        }
+        var inv=GameManager.GetInventoryComponent();
+        return inv?.m_WaterSupplyPotable?.m_WaterSupply ?? inv?.m_WaterSupplyNotPotable?.m_WaterSupply;
+    }
+
     void OpenWater()
     {
-        if(!waterAsset.IsDone){
-            if(Time.unscaledTime-requestTime>=10f){
-                requestedMenu=MenuRequest.None;
-                Notice(L10n.Pick("储水箱暂未就绪，请稍后再试。","The water tank is not ready yet. Try again in a moment."));
-            }
-            return;
-        }
-        if(waterAsset.Status!=AsyncOperationStatus.Succeeded || waterAsset.Result==null) {
-            requestedMenu=MenuRequest.None;Notice(L10n.Pick("原版取水资源未能加载。","The game's water supply could not be loaded."));return;
-        }
         var panel=GetOrLoadPanel<Panel_PickWater>();
         if(panel==null){
             requestedMenu=MenuRequest.None;
@@ -365,14 +424,19 @@ internal sealed partial class BoilerStation : IDisposable
             if(Time.unscaledTime-requestTime>=10f)requestedMenu=MenuRequest.None;
             return;
         }
-        requestedMenu=MenuRequest.None;
         float room=Mathf.Max(0,SteamPlant.TankCapacity-plant.TankLitres);
         bool groundedNow=SnowGrounded(true);
         if(groundedNow){
             // GenericTransfer asks for a quantity and calls us; native inventory and
-            // WaterSource methods are never involved. The prefab supplies its icon.
-            var supply=waterAsset.Result.GetComponent<WaterSupply>();
-            if(supply==null){Notice(L10n.Pick("原版水资源不可用。","The game's water supply is unavailable."));return;}
+            // WaterSource methods are never involved. The donor supplies its icon.
+            var supply=ResolveTransferWaterSupply();
+            if(supply==null){
+                if(waterAsset is {} pendingWater && pendingWater.IsValid() && !pendingWater.IsDone && Time.unscaledTime-requestTime<10f)return;
+                requestedMenu=MenuRequest.None;
+                Notice(L10n.Pick("储水箱暂未就绪，请稍后再试。","The water tank is not ready yet. Try again in a moment."));
+                return;
+            }
+            requestedMenu=MenuRequest.None;
             pickerMode=PickerMode.Snow;
             picker=panel;
             try {
@@ -389,10 +453,11 @@ internal sealed partial class BoilerStation : IDisposable
                 ReleasePicker();
                 if(panel.IsEnabled())try{panel.Enable(false);}catch{}
                 MelonLogger.Warning($"TTAirship: failed to open snow picker cleanly: {ex}");
-                Notice(L10n.Pick("打开取水面板时遇到其他模组报错，已取消本次操作。","A mod error occurred while opening the water panel; action cancelled."));
+                Notice(L10n.Pick("打开取水面板时受到其他模组影响，已安全取消。","Opening the water panel was interrupted by another mod and cancelled safely."));
             }
             return;
         }
+        requestedMenu=MenuRequest.None;
         var roomVol=ItemLiquidVolume.FromLiters(room);
         if(room<=.0005f || roomVol<=ItemLiquidVolume.Zero){
             Notice(L10n.Pick("锅炉储水箱已满（当前未落稳，无法收集积雪）。","The boiler water tank is already full (not landed — cannot collect snow)."));return;
@@ -406,8 +471,10 @@ internal sealed partial class BoilerStation : IDisposable
         if(maxTransfer<=ItemLiquidVolume.Zero){
             Notice(L10n.Pick("锅炉储水箱已满（当前未落稳，无法收集积雪）。","The boiler water tank is already full (not landed — cannot collect snow)."));return;
         }
-        var iconSupply=(rawVol>ItemLiquidVolume.Zero?raw:potable)??waterAsset.Result.GetComponent<WaterSupply>();
-        if(iconSupply==null){Notice(L10n.Pick("原版水资源不可用。","The game's water supply is unavailable."));return;}
+        var iconSupply=ResolveTransferWaterSupply(rawVol>ItemLiquidVolume.Zero?raw:potable);
+        if(iconSupply==null){
+            Notice(L10n.Pick("储水箱暂未就绪，请稍后再试。","The water tank is not ready yet. Try again in a moment."));return;
+        }
         pickerMode=PickerMode.CarriedWater;
         picker=panel;
         try {
@@ -427,7 +494,7 @@ internal sealed partial class BoilerStation : IDisposable
             ReleasePicker();
             if(panel.IsEnabled())try{panel.Enable(false);}catch{}
             MelonLogger.Warning($"TTAirship: failed to open carried-water picker cleanly: {ex}");
-            Notice(L10n.Pick("打开取水面板时遇到其他模组报错，已取消本次操作。","A mod error occurred while opening the water panel; action cancelled."));
+            Notice(L10n.Pick("打开取水面板时受到其他模组影响，已安全取消。","Opening the water panel was interrupted by another mod and cancelled safely."));
         }
     }
 
@@ -674,7 +741,12 @@ internal sealed partial class BoilerStation : IDisposable
             float minutes=litres*SnowMinutesPerLitre;
             R4GearCompat.LaunchProgressBar(panel,SnowProgress,SnowRealSeconds(litres),minutes,0,"","",true,false,snowCallback);
             if(snowActive)pouring(true);
-        } catch {snowActive=false;snowPanel=null;snowCallback=null;throw;}
+        } catch(Exception ex) {
+            snowActive=false;snowPanel=null;snowCallback=null;
+            try{pouring(false);}catch{}
+            MelonLogger.Warning($"TTAirship: isolated exception starting snow progress bar: {ex}");
+            Notice(L10n.Pick("打开取雪进度时受到其他模组影响，已安全取消。","Snow collection was interrupted by another mod and cancelled safely."));
+        }
     }
 
     internal void Repair()=>OpenRepair(false);
@@ -769,7 +841,11 @@ internal sealed partial class BoilerStation : IDisposable
         openingRepairFrame=Time.frameCount;
         repairRequest=request;repairPanel=panel;
         try{panel.QueueConfirmation(request);ShowRepairDetails(panel);}
-        catch{repairRequest=null;repairPanel=null;throw;}
+        catch(Exception ex){
+            repairRequest=null;repairPanel=null;
+            MelonLogger.Warning($"TTAirship: isolated exception opening repair confirmation: {ex}");
+            Notice(L10n.Pick("打开检修窗口时受到其他模组影响，已安全取消。","Opening the repair window was interrupted by another mod and cancelled safely."));
+        }
     }
 
     void ConfirmRepair(bool brakes)
@@ -974,8 +1050,10 @@ internal sealed partial class BoilerStation : IDisposable
             if(fuelShelf!=null)UObject.Destroy(fuelShelf);
             if(stickAsset is {} stick && stick.IsValid())Addressables.Release(stick);
             RemoveStoveDonor();
-            if(stoveAsset.IsValid())Addressables.Release(stoveAsset);
-            if(waterAsset.IsValid())Addressables.Release(waterAsset);
+            if(stoveAsset is {} sa && sa.IsValid())Addressables.Release(sa);
+            stoveAsset=null;
+            if(waterAsset is {} wa && wa.IsValid())Addressables.Release(wa);
+            waterAsset=null;
         }
     }
 

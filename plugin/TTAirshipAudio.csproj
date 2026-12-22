@@ -5,10 +5,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Deterministic>true</Deterministic>
-    <Version>1.1.14</Version>
-    <AssemblyVersion>1.1.14.0</AssemblyVersion>
-    <FileVersion>1.1.14.0</FileVersion>
-    <InformationalVersion>1.1.14</InformationalVersion>
+    <Version>1.1.15</Version>
+    <AssemblyVersion>1.1.15.0</AssemblyVersion>
+    <FileVersion>1.1.15.0</FileVersion>
+    <InformationalVersion>1.1.15</InformationalVersion>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
     <AssemblyName>TTAirshipAudio</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
@@ -19,6 +21,6 @@
     <Compile Include="../src/R4GlobalAudioPatcher.cs" Link="R4GlobalAudioPatcher.cs" />
   </ItemGroup>
   <Target Name="CheckGameRoot" BeforeTargets="ResolveReferences" Condition="'$(GameRoot)' == ''">
-    <Error Text="Set GameRoot to your The Long Dark installation directory. See README.md for the build command." />
+    <Error Text="Set GameRoot to your The Long Dark installation directory. See docs/DEVELOPING.md for the build command." />
   </Target>
 </Project>

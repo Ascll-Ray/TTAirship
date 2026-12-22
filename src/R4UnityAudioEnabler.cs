@@ -13,10 +13,78 @@ internal static class R4UnityAudioEnabler
 
     internal static AudioEnableOutcome Outcome { get; private set; } = AudioEnableOutcome.NotChecked;
 
+    internal const string EmbeddedPluginResourceName = "TTAirship.TTAirshipAudio.dll";
+    internal const string AudioPluginFileName = "TTAirshipAudio.dll";
+
+    internal static bool SyncEmbeddedAudioPlugin(string pluginsDir, byte[]? embeddedBytes = null, Action<string>? log = null)
+    {
+        if (string.IsNullOrWhiteSpace(pluginsDir)) return false;
+        byte[]? bytes = embeddedBytes;
+        if (bytes == null)
+        {
+            using var stream = typeof(R4UnityAudioEnabler).Assembly.GetManifestResourceStream(EmbeddedPluginResourceName);
+            if (stream == null) return false;
+            using var ms = new MemoryStream();
+            stream.CopyTo(ms);
+            bytes = ms.ToArray();
+        }
+        if (bytes.Length == 0) return false;
+
+        Directory.CreateDirectory(pluginsDir);
+        string targetPath = Path.Combine(pluginsDir, AudioPluginFileName);
+        string oldPath = targetPath + ".old";
+        try
+        {
+            if (File.Exists(oldPath)) File.Delete(oldPath);
+        }
+        catch { }
+
+        try
+        {
+            if (File.Exists(targetPath))
+            {
+                byte[] existing = File.ReadAllBytes(targetPath);
+                if (existing.AsSpan().SequenceEqual(bytes)) return false;
+            }
+        }
+        catch { }
+
+        string tmpPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(tmpPath, bytes);
+            try
+            {
+                File.Move(tmpPath, targetPath, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!File.Exists(targetPath)) throw;
+                try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
+                File.Move(targetPath, oldPath);
+                File.Move(tmpPath, targetPath);
+            }
+            log?.Invoke($"[TTAirship] Synced embedded {AudioPluginFileName} to {pluginsDir}.");
+            return true;
+        }
+        finally
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+        }
+    }
+
     internal static void EnsureEnabledEarly()
     {
         if (checkedEarly) return;
         checkedEarly = true;
+        try
+        {
+            SyncEmbeddedAudioPlugin(MelonLoader.Utils.MelonEnvironment.PluginsDirectory, null, static msg => MelonLogger.Msg(msg));
+        }
+        catch (Exception ex)
+        {
+            try { MelonLogger.Msg($"[TTAirship] Embedded audio plugin sync skipped: {ex.Message}"); } catch { }
+        }
         try
         {
             if (AppDomain.CurrentDomain.GetData("TTAirship.AudioOutcome") is int pluginOutcome &&
@@ -77,29 +145,25 @@ internal static class R4UnityAudioEnabler
             string msg = Outcome switch
             {
                 AudioEnableOutcome.PatchedThisBoot => L10n.Pick(
-                    "已自动开启飞艇音效通道，重启一次游戏后即可听到全部飞艇声音。",
-                    "Airship audio channel auto-enabled — restart the game once to hear all airship sounds."),
-                _ when !pluginLoaded => L10n.Pick(
-                    "当前未开启音效通道，飞艇专属音效静音（请确认 TTAirshipAudio.dll 已放入游戏目录的 Plugins 文件夹并重启游戏）。",
-                    "Unity audio channel is disabled; custom airship sounds are muted (ensure TTAirshipAudio.dll is in TheLongDark/Plugins and restart)."),
+                    "已自动配置飞艇音效，下次启动游戏即可听到飞艇声音。",
+                    "Airship sound effects have been set up automatically and will play next time you start the game."),
                 AudioEnableOutcome.AlreadyEnabled => L10n.Pick(
-                    "音效通道已开启，但系统音频设备初始化失败（请在 Windows 声音设置中关闭当前耳机/扬声器的“独占模式”后重启游戏）。",
-                    "Unity audio is enabled, but the sound device failed to initialize (disable Windows Sound 'Exclusive Mode' on your playback device and restart)."),
+                    "当前电脑音频设备未响应，飞艇音效暂时静音（可检查耳机/扬声器连接，或在系统声音设置中关闭独占模式）。",
+                    "Your audio device did not respond, so airship sounds are muted for now (check your headphones/speakers or turn off Exclusive Mode in Windows Sound settings)."),
                 AudioEnableOutcome.SkippedNoTpk => L10n.Pick(
-                    "当前 MelonLoader 版本过旧，无法开启新版游戏音效通道（请升级至 MelonLoader 0.7.3 并重启游戏）。",
-                    "MelonLoader is too old to unlock Unity 6 audio (please update to MelonLoader 0.7.3 and restart)."),
+                    "当前模组加载器版本较旧，飞艇音效暂时静音（更新至 MelonLoader 0.7.3 后即可恢复）。",
+                    "Your MelonLoader version is outdated, so airship sounds are muted (update to MelonLoader 0.7.3 to enable them)."),
                 AudioEnableOutcome.LockedOrFailed => L10n.Pick(
-                    "无法写入游戏音效配置（请关闭占用程序，或右键 tld.exe 以管理员身份运行一次游戏）。",
-                    "Could not write globalgamemanagers (run tld.exe once as Administrator to unlock custom audio)."),
+                    "游戏目录当前无法写入音效设置，以管理员身份运行一次游戏即可开启飞艇音效。",
+                    "Could not save audio settings in the game folder — run the game once as Administrator to enable airship sounds."),
                 _ => L10n.Pick(
-                    "未能识别当前游戏的音效配置结构，飞艇专属音效暂时静音（请查看 MelonLoader/Latest.log 中的 TTAirshipAudio 日志）。",
-                    "Unrecognized globalgamemanagers audio layout; custom airship sounds are muted (check TTAirshipAudio in MelonLoader/Latest.log).")
+                    "飞艇专属音效暂未适配当前游戏版本，已自动静音，不影响正常飞行。",
+                    "Custom airship sounds are not yet supported on this game build and have been muted safely.")
             };
 
             bannerText = msg;
-            bannerUntil = Time.realtimeSinceStartup + 15f;
-            MelonLogger.Msg(msg);
-            try { Il2Cpp.HUDMessage.AddMessage(msg, false, true); } catch { }
+            bannerUntil = Time.realtimeSinceStartup + 10f;
+            MelonLogger.Msg($"[TTAirship] Audio notice (outcome={Outcome}, pluginLoaded={pluginLoaded}, disabled={disabled}, sampleRate={sampleRate}): {msg}");
         }
     }
 }

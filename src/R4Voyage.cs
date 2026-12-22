@@ -234,7 +234,7 @@ public sealed partial class Mod
                 cargoSaveAuthoritative=true;
                 PrepareSaveMaskSentinel();
             }
-        }catch(Exception ex){MelonLogger.Error(ex);Notice(L10n.Pick("飞艇本次保存失败。货物仍由游戏保存，请查看日志。","The airship could not be saved. The game still handles cargo saving. See the log for details."));}
+        }catch(Exception ex){MelonLogger.Error(ex);Notice(L10n.Pick("飞艇状态本次未能写入存档（随身与场景物品仍正常保存），建议稍后重新保存一次。","The airship state could not be written during this save (your items are still saved normally). Try saving again shortly."));}
     }
 
     static Exception? EndVoyageSave(Exception? __exception,bool __state)

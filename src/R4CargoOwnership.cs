@@ -210,12 +210,31 @@ public sealed partial class Mod
         =>ReadyToTravelWithCargo(snapshot,out why,out _);
     static bool ReadyToTravelWithCargo(SavedShip snapshot,out string why,out bool waitForChange)
         =>CheckCargoForTravel(snapshot,false,out why,out waitForChange);
+    internal static string FriendlyCargoName(R4CargoKey key,GameObject? root=null)
+    {
+        string? label=null;
+        try{ResolveCargoDisplayName(key,root,ref label);}catch{}
+        if(!string.IsNullOrWhiteSpace(label))return label!;
+        string raw=key.Name??"";
+        if(raw.Length==0 || IsInternalCargoName(raw))
+            return L10n.Pick("一件舱内物品","an onboard item");
+        return raw;
+    }
+    static bool IsInternalCargoName(string name)
+        =>name.StartsWith("GEAR_",StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("INTERACTIVE_",StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("CONTAINER_",StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("FURNITURE_",StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("OBJ_",StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("PROP_",StringComparison.OrdinalIgnoreCase)
+        || name.Contains("_Prefab",StringComparison.OrdinalIgnoreCase);
     static bool CommitCargoForTravel(SavedShip snapshot,out string why)
     {
         try{return CheckCargoForTravel(snapshot,true,out why,out _);}
         catch(Exception ex){
             CancelCargoHandoff();
-            why=L10n.Pick("艇上物资交接中断，请重新驶入出口。","Cargo transfer was interrupted. Approach the exit again.")+" "+ex.Message;
+            MelonLogger.Warning($"[TTAirship] 艇上物资跨区打包中断：{ex}");
+            why=L10n.Pick("艇上部分物品暂未整理就绪，请重新驶入航线出口再试。","Some items aboard are not ready to travel yet. Approach the route exit again to retry.");
             return false;
         }
     }
@@ -237,7 +256,7 @@ public sealed partial class Mod
             }
             waitForChange=false;
             why=string.Format(L10n.Pick("无法完整装载「{0}」。请将它放入背包或卸到地面，再重新驶入出口。",
-                "Cannot pack {0} safely. Put it in your inventory or offload it on shore, then approach the exit again."),item.Pose.Key.Name);
+                "Cannot pack {0} safely. Put it in your inventory or offload it on shore, then approach the exit again."),FriendlyCargoName(item.Pose.Key,item.Root));
             return false;
         }
         var pending=snapshot.Cargo.Where(p=>p.NativeRegion==null && (p.Payload==null || p.PreferNative) &&
@@ -279,7 +298,7 @@ public sealed partial class Mod
         }
     }
     static void RememberHeldCargo(R4CargoKey key,string origin)
-        =>heldCargoNotes[CargoToken(key)]=key.Name+" ("+RegionName(origin)+")";
+        =>heldCargoNotes[CargoToken(key)]=FriendlyCargoName(key)+" ("+RegionName(origin)+")";
     static bool NeedsNativeRegion(R4CargoPose row)=>row.NativeRegion==null && (row.Payload==null || row.PreferNative);
     static void PreserveRemoteCargo(SavedShip snapshot,string origin)
     {

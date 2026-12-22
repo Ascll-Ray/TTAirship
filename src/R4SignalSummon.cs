@@ -224,8 +224,8 @@ public sealed partial class Mod
                 InteriorPending=R14Interior.NewShipItems(AirshipOptions.StarterTools())};
             if(previous!=null && !ReadyToTravelWithCargo(state,out var waiting)){Notice(waiting);return false;}
             if(previous==null && string.IsNullOrEmpty(voyage.Region) && state.Cargo.Any(NeedsNativeRegion)){
-                Notice(L10n.Pick("旧货单缺少原地区，无法安全召回。信号棒已保留。",
-                    "The original region for this cargo is unknown. You still have your flare."));return false;
+                Notice(L10n.Pick("飞艇上有旧存档遗留的待交接物资，请先回到飞艇停靠地区登艇一次；信号棒已保留。",
+                    "Your airship has older cargo waiting in its parked region — board it there once first. Your signal flare was kept."));return false;
             }
             var hull=previous??StandbyHull(voyageSlot,state.InteriorVersion==14);
             ship=hull;

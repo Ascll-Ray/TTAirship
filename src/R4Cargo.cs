@@ -1430,4 +1430,5 @@ public sealed partial class Mod
     static partial void EvictStrayScGhost(string id,ref bool evicted);
     static partial void SuspendReplacedObjectGuid(ObjectGuid comp,string id);
     static partial void FinalizeReplacedFurniture(GameObject old);
+    static partial void ResolveCargoDisplayName(R4CargoKey key,GameObject? root,ref string? label);
 }

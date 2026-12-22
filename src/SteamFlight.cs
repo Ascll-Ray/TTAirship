@@ -23,7 +23,7 @@ public sealed partial class Mod
     static readonly R4GaugeReadings gauges=new();
     static readonly R4Presentation gaugeDisplay=new("飞行仪表"),fixtureDisplay=new("舱内灯具和温度计"),
         buttonDisplay=new("驾驶台按钮"),chartDisplay=new("航图"),fogDisplay=new("舱内雾"),
-        soundInputs=new("声音环境取样");
+        soundInputs=new("声音环境取样"),cabinClimate=new("舱内环境"),wildlifeGuard=new("野兽阻挡"),boilerLoop=new("锅炉轮询");
     static float actualVertical,actualAirspeed,actualTurn,groundHeight;
     static float heatAtLastTick,burnMinutesAtLastTick,nextHeightSample;
     static double lastHours;
@@ -207,7 +207,9 @@ public sealed partial class Mod
     static void TickSystems()
     {
         if(boiler==null||ship==null)return;
-        cabinEnvironment?.Update(capsule,climbing==Ladder.Outside,aboard,siInterior?.Invoke(null,null) is string interior && interior.Length>0);
+        if(cabinClimate.Ready)try{
+            cabinEnvironment?.Update(capsule,climbing==Ladder.Outside,aboard,siInterior?.Invoke(null,null) is string interior && interior.Length>0);
+        }catch(Exception error){cabinClimate.Failed(error);}
         if(cabinEnvironment!=null && soundInputs.Ready)try{
             var ear=controls.Seated?(controls.ThirdPerson?null:seatCamera):fps?.GetCameraComponent();
             bool roomClosed=false;
@@ -219,13 +221,16 @@ public sealed partial class Mod
             }
             cabinEnvironment.UpdateOcclusion(ship.DoorOpenFraction>0,ear,roomClosed);
         }catch(Exception error){soundInputs.Failed(error);cabinEnvironment.LeaveOcclusion();}
-        UpdateWildlifeNavBlockersState();
+        if(wildlifeGuard.Ready)try{UpdateWildlifeNavBlockersState();}
+        catch(Exception error){wildlifeGuard.Failed(error);}
         plant.FuelDurationScale=AirshipOptions.BoilerFuelMultiplier;
         plant.HeatRetentionScale=AirshipOptions.CabinHeatRetention;
         plant.DoorOpenFraction=ship.DoorOpenFraction;
         double now=WorldHours(),minutes=Math.Max(0,(now-lastHours)*60);
-        R4CabinEnvironment.SampleOutside(plant);
-        boiler.Tick(now*60d);
+        if(cabinClimate.Ready)try{R4CabinEnvironment.SampleOutside(plant);}
+        catch(Exception error){cabinClimate.Failed(error);}
+        if(boilerLoop.Ready)try{boiler.Tick(now*60d);}
+        catch(Exception error){boilerLoop.Failed(error);}
         SettleBoilerClock(now);
         bool burning=burnMinutesAtLastTick>0;
         float fireHeat=heatAtLastTick;

@@ -6,7 +6,7 @@ using System.Reflection;
 using UnityEngine;
 using static TTAirship.AirshipAsset;
 
-[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.14","Local integration")]
+[assembly:MelonInfo(typeof(TTAirship.Mod),"TTAirship","1.1.15","Local integration")]
 [assembly:MelonGame("Hinterland","TheLongDark")]
 [assembly:MelonPriority(200)]
 namespace TTAirship;
@@ -176,8 +176,8 @@ public sealed partial class Mod:MelonMod
 
             ready=true;
             LoggerInstance.Msg(degradedSubsystems.Count==0
-                ? "Ready. Survival airship signal flare enabled (1.1.14)."
-                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.14).");
+                ? "Ready. Survival airship signal flare enabled (1.1.15)."
+                : $"Ready with {degradedSubsystems.Count} paused peripheral subsystem(s) (1.1.15).");
         } catch(Exception ex){EnterVaultReadOnlyMode(ex);}
     }
     void Patch(Type type,string method,string? prefix,string? postfix)=>PatchCore(type,method,prefix,postfix);
@@ -864,7 +864,7 @@ public sealed partial class Mod:MelonMod
         Cleanup(()=>ship?.Fixtures.ReleaseWindowGlow());
         Cleanup(()=>boiler?.ClosePanels());
         Cleanup(()=>(signalDescent?.Hull.Sound??audio)?.SetPaused(true));
-        Notice(L10n.Pick("飞艇已停止移动，请查看 MelonLoader 日志。","The airship has stopped moving. Check the MelonLoader log."));
+        Notice(L10n.Pick("飞艇遇到异常已安全停稳，重新读档即可恢复飞行。","The airship stopped safely after an unexpected error. Reload your save to fly again."));
 
         static void Cleanup(Action action){
             try{action();}catch(Exception cleanup){MelonLogger.Error(cleanup);}

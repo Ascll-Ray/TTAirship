@@ -458,6 +458,25 @@ public sealed partial class Mod
 
     // Keep the native action picker, placement, cancel and confirm operations.
     // In cabin edit mode a hit on a mesh or an appliance handle selects its furnishing.
+    static partial void ResolveCargoDisplayName(R4CargoKey key,GameObject? root,ref string? label)
+    {
+        if(key.InteriorId>0 && R14Interior.HasLayout(key.InteriorId)){
+            string display=R14Interior.Get(key.InteriorId).DisplayLabel();
+            if(!string.IsNullOrWhiteSpace(display)){label=display;return;}
+        }
+        var target=root!=null?root:R4CargoIdentity.TryFindSaved(key);
+        if(target==null)return;
+        var gear=target.GetComponent<GearItem>();
+        if(gear!=null && !string.IsNullOrWhiteSpace(gear.DisplayName)){label=gear.DisplayName;return;}
+        var deco=target.GetComponent<DecorationItem>();
+        if(deco!=null && !string.IsNullOrWhiteSpace(deco.DisplayName)){label=deco.DisplayName;return;}
+        var container=target.GetComponent<Container>();
+        if(container?.LocalizedDisplayName is {} loc && loc.IsSet()){
+            string display=loc.Text();
+            if(!string.IsNullOrWhiteSpace(display)){label=display;return;}
+        }
+    }
+
     static void InteriorUnderCrosshairs(PlayerManager __instance,float __0,ref GameObject __result)
     {
         if(!R4CargoSafehouse.EditingCabin || __instance.m_ObjectToPlace!=null || __0<=0)return;

@@ -146,15 +146,15 @@ public sealed partial class Mod
                 SafeGroundPlayerFromAir(shipPos);
                 vaultGroundedJson = updatedJson;
                 Notice(L10n.Pick(
-                    "检测到游戏版本更新，飞艇核心已自动封存：已将你安全放到地面，飞艇与艇上全部家具物资均完好保留，可正常游玩存档。",
-                    "A game update placed the airship in read-only vault protection: you have been safely placed on the ground and all onboard cargo is preserved."), 14f);
+                    "检测到游戏刚更新版本，为保护存档飞艇已暂时隐藏，并已将你安全移到地面。船上全部物资完好保留，更新飞艇模组后即可恢复。",
+                    "A game update was detected, so the airship is temporarily hidden to protect your save and you were placed safely on the ground. All onboard items are preserved and will return once you update the airship mod."), 14f);
             }
             else if (!vaultParkNoticeShown)
             {
                 vaultParkNoticeShown = true;
                 Notice(L10n.Pick(
-                    "检测到游戏版本更新，飞艇已进入只读封存保护：飞艇与舱内全部物资完好保留，当前可正常游玩存档。",
-                    "A game update placed the airship in read-only vault protection. Your ship and cargo are preserved safely."), 12f);
+                    "检测到游戏刚更新版本，为保护存档飞艇已暂时隐藏。船上全部物资完好保留，更新飞艇模组后即可恢复。",
+                    "A game update was detected, so the airship is temporarily hidden to protect your save. All onboard items are preserved and will return once you update the airship mod."), 12f);
             }
         }
         catch (IOException ex)
@@ -375,8 +375,8 @@ public sealed partial class Mod
         if (saveMaskWarningShown) return;
         saveMaskWarningShown = true;
         Notice(L10n.Pick(
-            "警告：检测到游戏本次保存未响应部分飞艇货物过滤，建议更新前先不要覆盖旧档。",
-            "Warning: some airship cargo save filters did not fire during this save. Keep a backup of your save."), 10f);
+            "检测到游戏版本变化可能影响船上物品保存，建议先备份存档并更新飞艇模组。",
+            "A game update may affect onboard item saving — consider backing up your save and updating the airship mod."), 10f);
     }
 
     static void ResetSaveMaskSentinel()

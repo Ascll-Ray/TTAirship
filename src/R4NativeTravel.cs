@@ -16,7 +16,7 @@ internal static class R4NativeTravel
     internal static void Start(R4AirRoutes.Endpoint gate,string spawnPoint,string slot,Func<string?> seal,Action<string> failed)
     {
         if(fading!=null || requested!=null)throw new InvalidOperationException(L10n.Pick("正在进入航线。","The airship is already entering a route."));
-        if(string.IsNullOrWhiteSpace(spawnPoint))throw new InvalidOperationException(L10n.Pick("目的地未配置原版出口。","This destination has no arrival point."));
+        if(string.IsNullOrWhiteSpace(spawnPoint))throw new InvalidOperationException(L10n.Pick("前方航线暂不可通行。","This route is not available right now."));
         float duration=GameManager.m_SceneTransitionFadeOutTime;
         var departure=new Departure(gate,spawnPoint,slot,seal,failed,Time.realtimeSinceStartup+duration+4);
         fading=departure;
@@ -33,11 +33,11 @@ internal static class R4NativeTravel
         var transition=GameManager.m_SceneTransitionData;
         if(transition==null || gate.Scene==gate.Destination || !GameManager.IsOutDoorsScene(gate.Scene) ||
             !GameManager.IsOutDoorsScene(gate.Destination))
-            throw new InvalidOperationException(L10n.Pick("游戏未加载这条航线所需的室外地图。","The outdoor regions needed for this route are unavailable."));
+            throw new InvalidOperationException(L10n.Pick("前方地区当前无法进入。","The destination region is currently unavailable."));
         if(transition.m_PendingLifeAfterDeathSpawnPoint!=default)
-            throw new InvalidOperationException(L10n.Pick("正在等待复活出生点。","Waiting for the player's respawn location."));
+            throw new InvalidOperationException(L10n.Pick("人物状态尚未就绪，请稍后再试。","Your character is not ready to travel yet. Try again shortly."));
         if(GameManager.GetPlayerManagerComponent()?.PlayerIsDead()!=false)
-            throw new InvalidOperationException(L10n.Pick("当前没有可随艇过图的存活人物。","You must be alive to travel with the airship."));
+            throw new InvalidOperationException(L10n.Pick("当前状态无法随飞艇跨区。","You cannot travel to another region right now."));
         if(gate.Dlc=="DLC02" && !R4IronRoad.ContentAvailable("DLC02"))
             throw new InvalidOperationException(L10n.Pick("此航线需要铁路 DLC。","This route requires the Iron Road DLC."));
         if((gate.Dlc=="DLC01" || (gate.Scene=="TracksRegion" && gate.Destination=="LongRailTransitionZone")) && !R4IronRoad.ContentAvailable("DLC01"))
@@ -101,7 +101,7 @@ internal static class R4NativeTravel
         float now=Time.realtimeSinceStartup;
         if(fading is {} fade && now>=fade.Deadline){
             fading=null;
-            Abort(fade,L10n.Pick("过图淡出中断。","Travel was interrupted before the region changed."));
+            Abort(fade,L10n.Pick("跨区切换被打断，重新驶入航线出口即可再试。","Region travel was interrupted. Fly back into the route exit to try again."));
         }
         if(requested is not {} departure)return;
         if(GameManager.m_ActiveScene==departure.Gate.Destination){ForgetRequest();return;}
@@ -114,7 +114,7 @@ internal static class R4NativeTravel
         var previous=previousRequest;
         ForgetRequest();
         if(previous!=null)GameManager.m_SceneTransitionData=previous;
-        Abort(departure,L10n.Pick("原版仍在出发地区。","The game has not left the departure region."));
+        Abort(departure,L10n.Pick("未能进入下一地区，重新驶入航线出口即可再试。","Could not enter the next region yet. Fly back into the route exit to try again."));
     }
 
     static bool StillPlayingSource(Departure departure)=>GameManager.m_ActiveScene==departure.Gate.Scene &&

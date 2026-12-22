@@ -72,7 +72,11 @@ internal sealed partial class BoilerStation
         if(bankedChoice==null){
             var handle=stickAsset??=Addressables.LoadAssetAsync<GameObject>("GEAR_Stick");
             if(!handle.IsDone)return false;
-            if(handle.Status!=AsyncOperationStatus.Succeeded || handle.Result==null)return true;
+            if(handle.Status!=AsyncOperationStatus.Succeeded || handle.Result==null){
+                try{if(handle.IsValid())Addressables.Release(handle);}catch{}
+                stickAsset=null;
+                return true;
+            }
             bankedChoice=MakeFuelChoice(handle.Result);
             bankedChoice.m_FuelSourceItem.m_FireStartSkillModifier=0f;
         }
@@ -136,15 +140,15 @@ internal sealed partial class BoilerStation
     static void LabelStartOil(StartFireSelectionRow __instance)
     {
         if(active?.bankedChoice!=null && __instance.m_GearItem==active.bankedChoice){
-            __instance.m_LabelName.text=L10n.Pick("炉内余料","Banked fuel");
-            __instance.m_LabelItemCount.text=active.bankedDuration;
+            if(__instance.m_LabelName!=null)__instance.m_LabelName.text=L10n.Pick("炉内余料","Banked fuel");
+            if(__instance.m_LabelItemCount!=null)__instance.m_LabelItemCount.text=active.bankedDuration;
             return;
         }
         if(active?.oilChoice==null || __instance.m_GearItem!=active.oilChoice)return;
         var oil=LiquidType.GetWhaleOil();
-        __instance.m_TextureGear.mainTexture=oil.GetInventoryIcon();
-        __instance.m_LabelName.text=L10n.Pick("鲸油","Whale Oil");
-        __instance.m_LabelItemCount.text=$"{active.oilChoice.m_FuelSourceItem.m_BurnDurationHours*.5f:0.###} L";
+        if(oil!=null && __instance.m_TextureGear!=null)__instance.m_TextureGear.mainTexture=oil.GetInventoryIcon();
+        if(__instance.m_LabelName!=null)__instance.m_LabelName.text=L10n.Pick("鲸油","Whale Oil");
+        if(__instance.m_LabelItemCount!=null)__instance.m_LabelItemCount.text=$"{active.oilChoice.m_FuelSourceItem.m_BurnDurationHours*.5f:0.###} L";
     }
 
     static void ShowRelightDuration(Panel_FireStart __instance)
