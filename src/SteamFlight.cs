@@ -145,9 +145,11 @@ public sealed partial class Mod
             if(PilotHasView() && GameManager.GetCameraGlobalRT()?.m_OverrideCamera==null)
                 instrumentFocus.Advance(Input.GetMouseButton(1) && !UpdateChartDismiss(),Mathf.Min(.1f,Time.unscaledDeltaTime));
             else instrumentFocus.Leave();
-            float sensitivity=2f/instrumentFocus.Magnification;
-            lookYaw=Mathf.Clamp(lookYaw+Input.GetAxis("Mouse X")*sensitivity,-120,120);
-            lookPitch=Mathf.Clamp(lookPitch-Input.GetAxis("Mouse Y")*sensitivity,-80,85);
+            if(!(cockpit.DraggingYoke && Input.GetMouseButton(0))){
+                float sensitivity=2f/instrumentFocus.Magnification;
+                lookYaw=Mathf.Clamp(lookYaw+Input.GetAxis("Mouse X")*sensitivity,-120,120);
+                lookPitch=Mathf.Clamp(lookPitch-Input.GetAxis("Mouse Y")*sensitivity,-80,85);
+            }
         }
         if(controls.Seated)UpdateCamera();
         Aim();
