@@ -43,8 +43,36 @@ public sealed partial class Mod
             var feet=root.TransformPoint(local+new Vector3(x,0,z));
             if(!floor.Raycast(new Ray(feet+up*.20f,-up),out _,.40f))return null;
             // Match the actual upright capsule and root offset used by MovePlayerFeet.
-            return RoomToStand(feet-Vector3.up*.025f,body.radius+.015f)?feet:null;
+            return HasStandingClearance(feet,body)?feet:null;
         }
+    }
+
+    static bool HasStandingClearance(Vector3 feet,CharacterController body)=>
+        RoomToStand(feet-Vector3.up*.025f,body.radius+.015f);
+
+    static Vector3? SeatExitFeetOrFallback(out bool usedFallback)
+    {
+        usedFallback=false;
+        if(SeatExitFeet() is {} primary)return primary;
+        var asset=ship;
+        if(asset==null)return null;
+        usedFallback=true;
+        var root=asset.Root.transform;
+        var body=capsule;
+        if(body!=null){
+            Physics.SyncTransforms();
+            if(preSitLocalFeet is {} preSit){
+                var feet=root.TransformPoint(preSit);
+                if(HasStandingClearance(feet,body))return feet;
+            }
+            if(asset.Data.EntryFeet is {Length:>=3}){
+                var entry=root.TransformPoint(V(asset.Data.EntryFeet));
+                if(HasStandingClearance(entry,body))return entry;
+            }
+        }
+        if(asset.Data.EntryFeet is {Length:>=3})return root.TransformPoint(V(asset.Data.EntryFeet));
+        if(asset.Data.StandFeet is {Length:>=3})return root.TransformPoint(V(asset.Data.StandFeet));
+        return null;
     }
 
     static Vector3 SavedExitRoot(Vector3 feet)=>

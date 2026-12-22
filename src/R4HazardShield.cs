@@ -78,8 +78,9 @@ public sealed partial class Mod
         orbitClearance.CancelRotation();
         if (controls.Seated)
         {
-            var exit = ship != null ? SeatExitFeet() : null;
+            var exit = ship != null ? SeatExitFeetOrFallback(out _) : null;
             controls.Stand();
+            preSitLocalFeet = null;
             try { RestoreCamera(); }
             finally { ReleaseSeatControl(); }
             if (exit.HasValue) MovePlayerFeet(exit.Value);
