@@ -246,6 +246,7 @@ public sealed partial class Mod:MelonMod
         }
     }
     static void Notice(string text){message=text;messageUntil=Time.realtimeSinceStartup+7;MelonLogger.Msg(text);}
+    internal static void ShowNotice(string text)=>Notice(text);
     internal static void RefreshCockpitLanguage()
     {
         boiler?.RefreshLanguage();
