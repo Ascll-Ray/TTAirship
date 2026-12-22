@@ -31,6 +31,7 @@ internal sealed class R4Controls
     public float HoldRequired => holdTarget != null ? holdRequired : 0f;
     public bool HoveringHoldTarget => grabbed == null && R4NativeClickHold.IsHoldTarget(pointed);
     internal bool HoldingHorn => grabbed == "controls.horn";
+    internal bool DraggingYoke => grabbed == "yoke.turn";
     public bool YokeHeld => grabbed == "yoke.turn" || keyboardYoke;
     public bool HasTarget => pointed != null;
     public bool ShowAimDot => showAimDot || CapturingMouse;
