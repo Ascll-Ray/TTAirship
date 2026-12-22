@@ -76,6 +76,7 @@ public sealed partial class Mod:MelonMod
     static Camera? seatCamera,boardingCamera;
     static Vector3 oldCameraPosition;
     static Quaternion oldCameraRotation;
+    static Vector3? preSitLocalFeet;
     static float lookYaw,lookPitch;
     static float orbitYaw,orbitPitch,orbitZoom;
     static int tickFrame=-1,clickFrame=-1;
@@ -643,12 +644,13 @@ public sealed partial class Mod:MelonMod
         var offset=Vector3.up*(capsule.center.y-capsule.height*.5f);
         motor.Stop();motor.SetPosition(feet-offset+Vector3.up*clearance);Physics.SyncTransforms();
     }
-    static void Sit(bool showControls=false)
+    static void Sit(bool showControls=false,bool rememberSpot=true)
     {
         if(ship==null||fps==null||capsule==null)return;
         var pm=GameManager.GetPlayerManagerComponent();
         var camera=fps.GetCameraComponent();
         if(pm==null || camera==null || motor==null)return;
+        preSitLocalFeet=rememberSpot && player!=null?LocalFeet():null;
         oldMode=pm.GetControlMode();seatOwner=pm;
         seatCamera=camera;oldCameraPosition=seatCamera.transform.localPosition;oldCameraRotation=seatCamera.transform.localRotation;
         controls.Sit();lookYaw=lookPitch=0;instrumentFocus.Leave();motor!.Stop();
@@ -664,13 +666,16 @@ public sealed partial class Mod:MelonMod
     static void Stand()
     {
         if(!controls.Seated||ship==null)return;
-        var feet=SeatExitFeet();
-        if(feet==null){Notice(L10n.Pick("驾驶舱附近没有可站立的空位。","There is no room to stand near the pilot's seat."));return;}
+        var feet=SeatExitFeetOrFallback(out bool usedFallback);
         cockpit.Release();controls.Stand();clickFrame=Time.frameCount;
+        preSitLocalFeet=null;
         try{RestoreCamera();}finally{ReleaseSeatControl();}
-        MovePlayerFeet(feet.Value);
+        if(feet.HasValue)MovePlayerFeet(feet.Value);
+        else motor?.Stop();
         fps!.Angle=new Vector2(ship.Root.transform.eulerAngles.y,0);
-        Notice(L10n.Pick("已离座，驾驶盘正在回中。","You left the seat. The yoke is returning to centre."));
+        Notice(usedFallback
+            ?L10n.Pick("驾驶座附近受阻，已退至安全位置离座，驾驶盘正在回中。","The area around the seat is blocked. Moved to a safe spot; the yoke is returning to centre.")
+            :L10n.Pick("已离座，驾驶盘正在回中。","You left the seat. The yoke is returning to centre."));
     }
     static readonly R4OrbitCamera orbitClearance=new();
     static readonly R4OrbitCamera.Clearance orbitCast=OrbitObstacleDistance;
@@ -752,6 +757,7 @@ public sealed partial class Mod:MelonMod
         CloseChartFocus();
         ResetImpactShake();
         climbing=Ladder.None;mounting=false;steppingOff=climbingOntoDeck=false;
+        preSitLocalFeet=null;
         if(controls.Seated){controls.Stand();try{RestoreCamera();}finally{ReleaseSeatControl();}}
         else RestoreWeaponMask();
         if(aboard){
@@ -766,7 +772,7 @@ public sealed partial class Mod:MelonMod
     static SavedShip Snapshot()
     {
         bool seated=aboard&&controls.Seated;
-        var exit=seated?SeatExitFeet():null;
+        var exit=seated?SeatExitFeetOrFallback(out _):null;
         if(ship!=null){
             plant.FuelDurationScale=AirshipOptions.BoilerFuelMultiplier;
             plant.HeatRetentionScale=AirshipOptions.CabinHeatRetention;
@@ -787,7 +793,7 @@ public sealed partial class Mod:MelonMod
         LandingFromLadder=OnLadder&&climbingOntoDeck,
         BedroomPosition=bedroomPosition,BathroomPosition=bathroomPosition,LadderPosition=ladderPosition,
         FireboxPosition=fireboxPosition,FillPosition=fillPosition,
-        ResumeBlockedSeat=seated&&exit==null,
+        ResumeBlockedSeat=false,
         PlayerLocal=aboard?A(exit.HasValue?SavedExitRoot(exit.Value):ship.Root.transform.InverseTransformPoint(player!.position)):Array.Empty<float>()};
     }
     static void Restore(SavedShip state,bool announce=true)
@@ -814,7 +820,7 @@ public sealed partial class Mod:MelonMod
             }else MovePlayerFeet(ship.Root.transform.TransformPoint(V(ship.Data.EntryFeet)));
             RestoreClimb(state);
             GameManager.GetPlayerManagerComponent().SetControlMode(PlayerControlMode.Normal);
-            if(state.ResumeBlockedSeat)Sit();
+            if(state.ResumeBlockedSeat)Sit(rememberSpot:false);
             awaitingLatePlacement=aboard && nativePlacedRegion!=scene;
         }
         PurgeAirshipFromSceneSdf();
@@ -828,7 +834,7 @@ public sealed partial class Mod:MelonMod
         Reset();nativePlacedRegion=placed;loadingExistingSlot=true;
     }
     static void DisposeShip(){ResetSignalScene();ResetHazardShieldState();ResetSdfShadowGuard();R4NativeClickHold.Reset();ClearCargo();ReleasePlayer();controls.Stop();try{StopSystems();}catch(Exception error){MelonLogger.Error(error);}try{ship?.Dispose();}catch(Exception error){MelonLogger.Error(error);}ship=null;tickFrame=-1;sampleWalk=false;ResetTiming();}
-    static void Reset(){ResetHazardShieldState();DisposeShip();ReleaseStandbyHull();ResetVoyage();loaded=false;faulted=false;scene="";}
+    static void Reset(){preSitLocalFeet=null;ResetHazardShieldState();DisposeShip();ReleaseStandbyHull();ResetVoyage();loaded=false;faulted=false;scene="";}
     static void Fail(Exception ex)
     {
         if(faulted)return;
