@@ -1,5 +1,6 @@
 extern alias Il2Cpp;
 using System.IO.Compression;
+using System.Text;
 using System.Text.Json;
 using Il2Cpp;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
@@ -11,6 +12,9 @@ namespace TTAirship;
 internal static class R4VoyageStore
 {
     const string Entry="TTAirship_flight-r4-voyage";
+    const int MaxEntryBytes=8*1024*1024;
+    const int MaxArchiveBytes=16*1024*1024;
+    const int ReadChunkBytes=8*1024;
     static readonly string[] oldEntries={Entry,"TTAirship_flight-r4-steam","TTAirship_flight-r4-layout110","TTAirship_flight-r4","TTAirship_flight-v1"};
 
     internal static R4VoyageState Load(string name,string region,bool existingGame)
@@ -48,8 +52,7 @@ internal static class R4VoyageStore
         if(archive==null)return false;
         foreach(var key in oldEntries){
             if(archive.GetEntry(key) is not {} entry)continue;
-            using var reader=new StreamReader(entry.Open());
-            var raw=reader.ReadToEnd();
+            var raw=ReadEntryText(entry,MaxEntryBytes);
             if(key==Entry){_=Parse(raw);json=raw;return true;}
             var regions=JsonSerializer.Deserialize<Dictionary<string,SavedShip>>(raw)??throw new InvalidDataException("旧飞艇存档为空。");
             var migrated=R4VoyageState.Migrate(regions,region);
@@ -75,13 +78,33 @@ internal static class R4VoyageStore
     {
         foreach(var key in oldEntries){
             if(archive.GetEntry(key) is not {} entry)continue;
-            using var reader=new StreamReader(entry.Open());
-            var json=reader.ReadToEnd();
+            var json=ReadEntryText(entry,MaxEntryBytes);
             if(key==Entry)return Parse(json);
             var regions=JsonSerializer.Deserialize<Dictionary<string,SavedShip>>(json)??throw new InvalidDataException("旧飞艇存档为空。");
             return R4VoyageState.Migrate(regions,region);
         }
         return new();
+    }
+
+    static string ReadEntryText(ZipArchiveEntry entry,int maxBytes)=>ReadEntryText(entry,maxBytes,out _);
+
+    static string ReadEntryText(ZipArchiveEntry entry,int maxBytes,out int bytesRead)
+    {
+        if(maxBytes<0 || entry.Length>maxBytes)throw new InvalidDataException("飞艇存档条目超出大小限制。");
+        using var stream=entry.Open();
+        using var buffer=new MemoryStream((int)Math.Clamp(entry.Length,0,ReadChunkBytes));
+        var chunk=new byte[ReadChunkBytes];
+        int total=0;
+        int read;
+        while((read=stream.Read(chunk,0,chunk.Length))>0){
+            if(read>maxBytes-total)throw new InvalidDataException("飞艇存档条目超出大小限制。");
+            buffer.Write(chunk,0,read);
+            total+=read;
+        }
+        bytesRead=total;
+        buffer.Position=0;
+        using var reader=new StreamReader(buffer,Encoding.UTF8,detectEncodingFromByteOrderMarks:true);
+        return reader.ReadToEnd();
     }
 
     static R4VoyageState Parse(string json)
@@ -102,10 +125,19 @@ internal static class R4VoyageStore
     {
         using var archive=OpenArchive(name);
         if(archive==null)yield break;
+        long declaredBytes=0;
         foreach(var key in oldEntries){
             if(archive.GetEntry(key) is not {} entry)continue;
-            using var reader=new StreamReader(entry.Open());
-            var json=reader.ReadToEnd();
+            if(entry.Length>MaxEntryBytes || entry.Length>MaxArchiveBytes-declaredBytes)
+                throw new InvalidDataException("飞艇存档条目超出大小限制。");
+            declaredBytes+=Math.Max(entry.Length,0);
+        }
+        int totalBytes=0;
+        foreach(var key in oldEntries){
+            if(archive.GetEntry(key) is not {} entry)continue;
+            int limit=Math.Min(MaxEntryBytes,MaxArchiveBytes-totalBytes);
+            var json=ReadEntryText(entry,limit,out var bytesRead);
+            totalBytes+=bytesRead;
             IEnumerable<SavedShip> ships;
             if(key==Entry){
                 var state=Parse(json);
