@@ -2,7 +2,7 @@
 
 TTAirship adds a steam-powered flying base to Survival Mode in *The Long Dark*. Light an airship signal flare on clear ground, climb aboard, and fire up the boiler. You can carry supplies between regions, cook and craft on board, or rearrange the cabin. Version 1.1.14 supports Chinese and English.
 
-这是一艘能跨地区飞行的蒸汽飞艇。找块平地，点燃专用信号棒就能召来飞艇。船上可以做饭、制作、休息和布置家具。模组设置支持切换中英文、调节音量、灯光色调、锅炉燃料消耗与船舱保温倍率，也可以选择船上初始配备的工具。
+这是一艘能跨地区飞行的蒸汽飞艇。找块平地，点燃专用信号棒就能召来飞艇。船上可以做饭、制作、休息和布置家具。模组设置支持切换中英文、调节音量、灯光色调、锅炉燃料持续时间与船舱保温倍率，也可以选择船上初始配备的工具。
 
 **[下载玩家安装包 / Download the player ZIP](https://github.com/Loer147/TTAirship/releases/latest) · [中文驾驶指南](docs/安装与驾驶说明.txt) · [English Flight Guide](docs/Installation%20and%20Flight%20Guide.txt)**
 
